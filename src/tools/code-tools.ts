@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AsanaClientWrapper } from "../asana-client-wrapper.js";
 import { resolveWorkspace } from "../config.js";
 import { extractGid } from "../lib/resolve.js";
 import { jsonResponse } from "./helpers.js";
@@ -31,113 +32,124 @@ export type MatchRefsResult = {
  * downstream.
  */
 export async function matchRefsToTasks(
-  client: any,
+  client: AsanaClientWrapper,
   refs: string[],
   workspaceGid: string,
 ): Promise<MatchRefsResult> {
-  const matched: RefMatch[] = [];
-  const unmatched: string[] = [];
-  const notes: string[] = [];
-  const seen = new Map<string, { name: string | null; url: string | null }>();
+  // Shared promise cache: concurrent refs naming the same GID cost one request.
+  const seen = new Map<string, Promise<TaskMeta>>();
+  const lookup = (gid: string): Promise<TaskMeta> => {
+    let pending = seen.get(gid);
+    if (!pending) {
+      pending = client
+        .getTask(gid, { opt_fields: "name,permalink_url" })
+        .then((t) => ({ name: t?.name ?? null, url: t?.permalink_url ?? null }))
+        .catch(() => ({ name: null, url: null }));
+      seen.set(gid, pending);
+    }
+    return pending;
+  };
 
-  for (const ref of refs) {
-    const trimmed = ref.trim();
-    if (trimmed === "") continue;
+  // Refs are independent; resolve them concurrently (the client's limiter
+  // bounds in-flight requests) and keep input order in the output.
+  const outcomes = await Promise.all(
+    refs
+      .map((ref) => ref.trim())
+      .filter((ref) => ref !== "")
+      .map((ref) => resolveRef(client, ref, workspaceGid, lookup)),
+  );
 
-    // 1. A bare GID or full Asana URL embedded anywhere in the string.
-    const direct = extractGid(trimmed);
-    if (direct) {
-      const meta = await lookup(client, direct, seen);
-      matched.push({
-        ref: trimmed,
+  const result: MatchRefsResult = { matched: [], unmatched: [], notes: [] };
+  for (const outcome of outcomes) {
+    if (outcome.match) result.matched.push(outcome.match);
+    else result.unmatched.push(outcome.ref);
+    if (outcome.note) result.notes.push(outcome.note);
+  }
+  return result;
+}
+
+type TaskMeta = { name: string | null; url: string | null };
+
+async function resolveRef(
+  client: AsanaClientWrapper,
+  ref: string,
+  workspaceGid: string,
+  lookup: (gid: string) => Promise<TaskMeta>,
+): Promise<{ ref: string; match?: RefMatch; note?: string }> {
+  // 1. A bare GID or full Asana URL embedded anywhere in the string.
+  const direct = extractGid(ref);
+  if (direct) {
+    const meta = await lookup(direct);
+    return {
+      ref,
+      match: {
+        ref,
         taskGid: direct,
         taskName: meta.name,
         permalink_url: meta.url,
-        matchedVia: /^\d{6,}$/.test(trimmed) ? "gid" : "url",
-      });
-      continue;
-    }
+        matchedVia: /^\d{6,}$/.test(ref) ? "gid" : "url",
+      },
+    };
+  }
 
-    // 2. Short-form conventions.
-    const short = SHORT_REF_RE.exec(trimmed);
-    if (short) {
-      const candidate = short[1];
-      const meta = await lookup(client, candidate, seen);
-      if (meta.name !== null) {
-        matched.push({
-          ref: trimmed,
+  // 2. Short-form conventions.
+  const short = SHORT_REF_RE.exec(ref);
+  if (short) {
+    const candidate = short[1];
+    const meta = await lookup(candidate);
+    if (meta.name !== null) {
+      return {
+        ref,
+        match: {
+          ref,
           taskGid: candidate,
           taskName: meta.name,
           permalink_url: meta.url,
           matchedVia: "shortref",
-        });
-        continue;
-      }
+        },
+      };
     }
-
-    // 3. Fuzzy name match — single unambiguous hit only.
-    const cleaned = trimmed
-      .replace(
-        /^(feat|fix|chore|docs|refactor|test|perf|build|ci)(\([^)]*\))?:\s*/i,
-        "",
-      )
-      .replace(/^(feature|bugfix|hotfix|release)\//i, "")
-      .replace(/[-_]+/g, " ")
-      .trim();
-
-    if (cleaned.length >= 4) {
-      try {
-        const { data } = await client.typeaheadForWorkspace(
-          workspaceGid,
-          "task",
-          { query: cleaned, count: 5, opt_fields: "gid,name,permalink_url" },
-        );
-        if (Array.isArray(data) && data.length === 1) {
-          matched.push({
-            ref: trimmed,
-            taskGid: data[0].gid,
-            taskName: data[0].name ?? null,
-            permalink_url: data[0].permalink_url ?? null,
-            matchedVia: "name",
-          });
-          continue;
-        }
-        if (Array.isArray(data) && data.length > 1) {
-          notes.push(
-            `"${trimmed}" matched ${data.length} tasks by name — left unmatched to avoid a wrong link.`,
-          );
-        }
-      } catch {
-        // Typeahead failure is non-fatal; the ref simply stays unmatched.
-      }
-    }
-
-    unmatched.push(trimmed);
   }
 
-  return { matched, unmatched, notes };
-}
+  // 3. Fuzzy name match — single unambiguous hit only.
+  const cleaned = ref
+    .replace(
+      /^(feat|fix|chore|docs|refactor|test|perf|build|ci)(\([^)]*\))?:\s*/i,
+      "",
+    )
+    .replace(/^(feature|bugfix|hotfix|release)\//i, "")
+    .replace(/[-_]+/g, " ")
+    .trim();
+  if (cleaned.length < 4) return { ref };
 
-async function lookup(
-  client: any,
-  gid: string,
-  cache: Map<string, { name: string | null; url: string | null }>,
-): Promise<{ name: string | null; url: string | null }> {
-  const hit = cache.get(gid);
-  if (hit) return hit;
   try {
-    const t = await client.getTask(gid, { opt_fields: "name,permalink_url" });
-    const meta = {
-      name: t?.name ?? null,
-      url: t?.permalink_url ?? null,
-    };
-    cache.set(gid, meta);
-    return meta;
+    const hits = await client.typeaheadForWorkspace(workspaceGid, "task", {
+      query: cleaned,
+      count: 5,
+      opt_fields: "gid,name,permalink_url",
+    });
+    if (hits.length === 1) {
+      return {
+        ref,
+        match: {
+          ref,
+          taskGid: hits[0].gid,
+          taskName: hits[0].name ?? null,
+          permalink_url: hits[0].permalink_url ?? null,
+          matchedVia: "name",
+        },
+      };
+    }
+    if (hits.length > 1) {
+      return {
+        ref,
+        note: `"${ref}" matched ${hits.length} tasks by name — left unmatched to avoid a wrong link.`,
+      };
+    }
   } catch {
-    const meta = { name: null, url: null };
-    cache.set(gid, meta);
-    return meta;
+    // Typeahead failure is non-fatal; the ref simply stays unmatched.
   }
+  return { ref };
 }
 
 export const codeTools: ToolEntry[] = [

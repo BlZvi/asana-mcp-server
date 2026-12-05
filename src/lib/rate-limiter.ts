@@ -1,15 +1,19 @@
 /**
- * Concurrency control, request pacing and retry/backoff helpers.
+ * Concurrency control, throttle handling and retry/backoff helpers.
  *
- * The Asana SDK throws errors with inconsistent shapes depending on which
- * transport layer produced them, so status/header extraction here is
- * deliberately defensive and never throws.
+ * Status/header extraction is deliberately defensive and never throws: errors
+ * reach here from fetch, from timeouts, and from tests with ad-hoc shapes.
  */
 
 /** Default number of simultaneous in-flight calls. */
 const DEFAULT_MAX_CONCURRENT = 4;
-/** Default minimum spacing between two dispatches, in milliseconds. */
-const DEFAULT_MIN_INTERVAL_MS = 120;
+/**
+ * Default minimum spacing between two dispatches, in milliseconds.
+ * Zero: Asana's budget is enforced server-side and signalled with 429 +
+ * Retry-After, which pauses every caller (see {@link RateLimiter.run}).
+ * Fixed pacing would cap throughput even when the budget is untouched.
+ */
+const DEFAULT_MIN_INTERVAL_MS = 0;
 /** Default number of retries attempted *after* the initial call. */
 const DEFAULT_MAX_RETRIES = 3;
 /** Backoff schedule applied to retryable failures. */
@@ -18,7 +22,7 @@ const BACKOFF_MS = [1000, 2000, 4000, 8000] as const;
 export interface RateLimiterOptions {
   /** Maximum simultaneous in-flight calls. Default 4. */
   maxConcurrent?: number;
-  /** Minimum delay between two dispatches. Default 120ms. */
+  /** Minimum delay between two dispatches. Default 0. */
   minIntervalMs?: number;
   /** Retries attempted after the initial call. Default 3. */
   maxRetries?: number;
@@ -149,8 +153,12 @@ class Semaphore {
 }
 
 /**
- * Serialises access to the Asana API: caps concurrency, paces dispatches and
- * retries throttled / transient failures with exponential backoff.
+ * Shared gate for every Asana call: caps concurrency, optionally paces
+ * dispatches, and retries throttled / transient failures with backoff.
+ *
+ * A 429 is a signal about the whole token, not one request, so its
+ * Retry-After pauses *every* caller rather than letting the other in-flight
+ * workers each run into their own 429.
  */
 export class RateLimiter {
   private readonly semaphore: Semaphore;
@@ -187,6 +195,11 @@ export class RateLimiter {
     if (delay > 0) await sleep(delay);
   }
 
+  /** Hold every dispatch until `until` (epoch ms). Never shortens an existing pause. */
+  private pauseUntil(until: number): void {
+    this.nextSlotAt = Math.max(this.nextSlotAt, until);
+  }
+
   /** Run `fn` under the concurrency limit, pacing and retry policy. */
   async run<T>(fn: () => Promise<T>): Promise<T> {
     for (let attempt = 0; ; attempt++) {
@@ -211,9 +224,11 @@ export class RateLimiter {
       const backoff = BACKOFF_MS[
         Math.min(attempt, BACKOFF_MS.length - 1)
       ] as number;
+      const wait = retryAfter ?? backoff;
+      if (status === 429) this.pauseUntil(Date.now() + wait);
       // Sleep *after* releasing the semaphore so a throttled call does not
       // hold a concurrency slot hostage while it waits.
-      await sleep(retryAfter ?? backoff);
+      await sleep(wait);
     }
   }
 }

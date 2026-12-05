@@ -102,6 +102,11 @@ async function probe({ label, env, expect }) {
 
   check("completes the MCP handshake", Boolean(init?.result?.serverInfo));
   check(
+    "sends server instructions to the model",
+    typeof init?.result?.instructions === "string" &&
+      init.result.instructions.length > 0,
+  );
+  check(
     "advertises the completions capability",
     Boolean(init?.result?.capabilities?.completions),
   );
@@ -164,13 +169,13 @@ const timer = setTimeout(() => {
 await probe({
   label: "default",
   env: {},
-  expect: { minTools: 80, minPrompts: 30 },
+  expect: { minTools: 110, minPrompts: 30 },
 });
 
 await probe({
   label: "read-only",
   env: { ASANA_READ_ONLY_MODE: "true" },
-  expect: { minTools: 40, minPrompts: 25, writeToolsHidden: true },
+  expect: { minTools: 55, minPrompts: 25, writeToolsHidden: true },
 });
 
 clearTimeout(timer);

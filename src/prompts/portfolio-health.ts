@@ -1,21 +1,14 @@
 import type { GetPromptResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { AsanaClientWrapper } from "../asana-client-wrapper.js";
-import { asanaTimezone, resolveWorkspace } from "../config.js";
+import { asanaTimezone, maxConcurrency, resolveWorkspace } from "../config.js";
 import { todayISO } from "../lib/dates.js";
 import { mapWithConcurrency } from "../lib/rate-limiter.js";
-import type { PromptEntry } from "./types.js";
+import { type PromptEntry, statusLabel } from "./types.js";
 
 function userMessage(text: string): GetPromptResult {
   return { messages: [{ role: "user", content: { type: "text", text } }] };
 }
-
-const STATUS_LABEL: Record<string, string> = {
-  green: "On Track",
-  yellow: "At Risk",
-  red: "Off Track",
-  blue: "On Hold",
-};
 
 export const portfolioHealthPrompt: PromptEntry = {
   name: "portfolio-health",
@@ -81,7 +74,7 @@ ${data.map((p: any) => `  - ${p.name} (\`${p.gid}\`)`).join("\n")}`,
 
     const { data: projects } = await client.getPortfolioItems(portfolioGid, {
       opt_fields:
-        "name,gid,permalink_url,archived,owner.name,due_date,current_status.color,current_status.title,current_status.text",
+        "name,gid,permalink_url,archived,owner.name,due_date,current_status_update.status_type,current_status_update.title,current_status_update.text",
     });
 
     const active = projects.filter((p: any) => !p.archived);
@@ -94,38 +87,42 @@ ${data.map((p: any) => `  - ${p.name} (\`${p.gid}\`)`).join("\n")}`,
     const today = todayISO(asanaTimezone);
 
     // Task counts are one request each — bounded concurrency keeps this sane.
-    const rows = await mapWithConcurrency(active, 4, async (p: any) => {
-      let total = 0;
-      let completed = 0;
-      let incompleteMilestones = 0;
-      try {
-        const counts: any = await client.getProjectTaskCounts(p.gid, {
-          opt_fields:
-            "num_tasks,num_completed_tasks,num_incomplete_tasks,num_milestones,num_incomplete_milestones",
-        });
-        total = counts?.num_tasks ?? 0;
-        completed = counts?.num_completed_tasks ?? 0;
-        incompleteMilestones = counts?.num_incomplete_milestones ?? 0;
-      } catch {
-        // Task counts can 403 on projects the token cannot fully read.
-      }
-      const pct = total > 0 ? Math.round((completed / total) * 100) : null;
-      const color = p.current_status?.color ?? null;
-      const overdueProject = p.due_date && p.due_date < today;
-      return {
-        name: p.name,
-        url: p.permalink_url ?? null,
-        owner: p.owner?.name ?? "Unowned",
-        due: p.due_date ?? null,
-        overdueProject,
-        pct,
-        total,
-        completed,
-        incompleteMilestones,
-        statusLabel: color ? (STATUS_LABEL[color] ?? color) : "No status",
-        statusText: p.current_status?.text ?? null,
-      };
-    });
+    const rows = await mapWithConcurrency(
+      active,
+      maxConcurrency,
+      async (p: any) => {
+        let total = 0;
+        let completed = 0;
+        let incompleteMilestones = 0;
+        try {
+          const counts: any = await client.getProjectTaskCounts(p.gid, {
+            opt_fields:
+              "num_tasks,num_completed_tasks,num_incomplete_tasks,num_milestones,num_incomplete_milestones",
+          });
+          total = counts?.num_tasks ?? 0;
+          completed = counts?.num_completed_tasks ?? 0;
+          incompleteMilestones = counts?.num_incomplete_milestones ?? 0;
+        } catch {
+          // Task counts can 403 on projects the token cannot fully read.
+        }
+        const pct = total > 0 ? Math.round((completed / total) * 100) : null;
+        const statusType = p.current_status_update?.status_type;
+        const overdueProject = p.due_date && p.due_date < today;
+        return {
+          name: p.name,
+          url: p.permalink_url ?? null,
+          owner: p.owner?.name ?? "Unowned",
+          due: p.due_date ?? null,
+          overdueProject,
+          pct,
+          total,
+          completed,
+          incompleteMilestones,
+          statusLabel: statusLabel(statusType) || "No status",
+          statusText: p.current_status_update?.text ?? null,
+        };
+      },
+    );
 
     const table = rows
       .map((r) => {

@@ -1,7 +1,6 @@
 import { z } from "zod";
 import type { AsanaClientWrapper } from "../asana-client-wrapper.js";
-import type { PromptEntry } from "./types.js";
-import { todayISO } from "./types.js";
+import { type PromptEntry, statusLabel, todayISO } from "./types.js";
 
 export const projectSummaryPrompt: PromptEntry = {
   name: "project-summary",
@@ -21,14 +20,14 @@ export const projectSummaryPrompt: PromptEntry = {
       await Promise.all([
         client.getProject(projectId, {
           opt_fields:
-            "name,notes,owner,owner.name,color,archived,due_date,start_on,team,team.name,current_status,current_status.text,current_status.color,current_status.title,current_status.author,current_status.author.name",
+            "name,notes,owner,owner.name,color,archived,due_date,start_on,team,team.name",
         }),
         client.getProjectTaskCounts(projectId, {
           opt_fields:
             "num_tasks,num_completed_tasks,num_incomplete_tasks,num_milestones,num_incomplete_milestones",
         }),
-        client.getProjectStatusesForProject(projectId, {
-          opt_fields: "text,color,title,author,author.name,created_at",
+        client.getStatusUpdates(projectId, {
+          opt_fields: "text,status_type,title,author,author.name,created_at",
           limit: 5,
         }),
         client.getTasksForProject(projectId, {
@@ -48,20 +47,11 @@ export const projectSummaryPrompt: PromptEntry = {
         ? `${taskCounts.num_incomplete_milestones} of ${taskCounts.num_milestones} milestones remaining`
         : "No milestones";
 
-    const statusColors: Record<string, string> = {
-      green: "On Track",
-      yellow: "At Risk",
-      red: "Off Track",
-      blue: "On Hold",
-    };
-
     const recentStatusSection =
       statuses.length > 0
         ? statuses
             .map((s) => {
-              const colorLabel = s.color
-                ? (statusColors[s.color] ?? s.color)
-                : "";
+              const colorLabel = statusLabel(s.status_type);
               const header = [
                 s.created_at
                   ? new Date(s.created_at).toLocaleDateString()

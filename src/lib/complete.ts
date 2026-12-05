@@ -122,33 +122,3 @@ export function makeResourceCompleter(
     }
   };
 }
-
-/**
- * Build an autocomplete callback over a fixed value list.
- *
- * Prefix matches are ranked above substring matches so typing `"co"` surfaces
- * `"completed"` before `"incomplete"`. An empty query returns everything.
- */
-export function makeStaticCompleter(values: string[]): Completer {
-  const source = Array.isArray(values)
-    ? values.filter((value) => typeof value === "string")
-    : [];
-
-  return async (value) => {
-    const needle = (typeof value === "string" ? value : "")
-      .trim()
-      .toLowerCase();
-    if (needle === "") return [...source];
-
-    const prefix: string[] = [];
-    const substring: string[] = [];
-
-    for (const candidate of source) {
-      const haystack = candidate.toLowerCase();
-      if (haystack.startsWith(needle)) prefix.push(candidate);
-      else if (haystack.includes(needle)) substring.push(candidate);
-    }
-
-    return [...prefix, ...substring];
-  };
-}

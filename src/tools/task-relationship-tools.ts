@@ -90,4 +90,91 @@ export const taskRelationshipTools: ToolEntry[] = [
       return jsonResponse(response);
     },
   },
+  {
+    readOnly: true,
+    name: "asana_get_task_dependencies",
+    description:
+      "List the tasks a task is waiting on (its blockers). Include `completed` in opt_fields to see which blockers are already done.",
+    inputSchema: {
+      task_id: z.string().describe("GID of the blocked task."),
+      opt_fields: z
+        .string()
+        .optional()
+        .describe(
+          "Comma-separated extra fields. Useful values: `name,completed,assignee.name,due_on,permalink_url`.",
+        ),
+    },
+    handler: async (client, { task_id, opt_fields }) =>
+      jsonResponse(await client.getTaskDependencies(task_id, { opt_fields })),
+  },
+  {
+    readOnly: true,
+    name: "asana_get_task_dependents",
+    description:
+      "List the tasks that are waiting on this task (what it blocks). Useful for judging the impact of a delay.",
+    inputSchema: {
+      task_id: z.string().describe("GID of the blocking task."),
+      opt_fields: z
+        .string()
+        .optional()
+        .describe(
+          "Comma-separated extra fields. Useful values: `name,completed,assignee.name,due_on,permalink_url`.",
+        ),
+    },
+    handler: async (client, { task_id, opt_fields }) =>
+      jsonResponse(await client.getTaskDependents(task_id, { opt_fields })),
+  },
+  {
+    readOnly: false,
+    name: "asana_remove_task_dependencies",
+    description:
+      "Unlink blockers from a task: the task no longer waits on the listed tasks. The tasks themselves are untouched. Inverse of asana_add_task_dependencies.",
+    inputSchema: {
+      task_id: z
+        .string()
+        .describe(
+          "GID of the task that currently depends on the listed tasks.",
+        ),
+      dependencies: z
+        .array(z.string())
+        .describe("GIDs of blocker tasks to unlink."),
+    },
+    destructive: false,
+    handler: async (client, { task_id, dependencies }) =>
+      jsonResponse(await client.removeTaskDependencies(task_id, dependencies)),
+  },
+  {
+    readOnly: false,
+    name: "asana_remove_task_dependents",
+    description:
+      "Unlink dependents from a task: the listed tasks no longer wait on it. The tasks themselves are untouched. Inverse of asana_add_task_dependents.",
+    inputSchema: {
+      task_id: z
+        .string()
+        .describe("GID of the task the listed tasks currently depend on."),
+      dependents: z
+        .array(z.string())
+        .describe("GIDs of dependent tasks to unlink."),
+    },
+    destructive: false,
+    handler: async (client, { task_id, dependents }) =>
+      jsonResponse(await client.removeTaskDependents(task_id, dependents)),
+  },
+  {
+    readOnly: true,
+    name: "asana_get_projects_for_task",
+    description:
+      "List every project a task belongs to (a task can be multi-homed in several projects).",
+    inputSchema: {
+      task_id: z.string().describe("GID of the task."),
+      opt_fields: z
+        .string()
+        .optional()
+        .describe(
+          "Comma-separated extra fields. Useful values: `name,team.name,permalink_url`.",
+        ),
+    },
+    handler: async (client, { task_id, opt_fields }) =>
+      jsonResponse(await client.getProjectsForTask(task_id, { opt_fields })),
+  },
 ];

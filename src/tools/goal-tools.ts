@@ -212,4 +212,156 @@ export const goalTools: ToolEntry[] = [
       return successResponse(`Successfully deleted goal ${goal_gid}`);
     },
   },
+  {
+    readOnly: true,
+    name: "asana_get_goal_relationships",
+    description:
+      "List what supports a goal: sub-goals, projects, portfolios and tasks, with each one's contribution weight. Use to roll up goal progress.",
+    inputSchema: {
+      goal_gid: z.string().describe("GID of the supported (parent) goal."),
+      resource_subtype: z
+        .enum(["subgoal", "supporting_work"])
+        .optional()
+        .describe(
+          "Only sub-goals, or only supporting projects/portfolios/tasks.",
+        ),
+      opt_fields: z
+        .string()
+        .optional()
+        .describe(
+          "Comma-separated extra fields. Useful values: `contribution_weight,supporting_resource.name,supporting_resource.resource_subtype`.",
+        ),
+    },
+    handler: async (client, { goal_gid, ...query }) =>
+      jsonResponse(await client.getGoalRelationships(goal_gid, query)),
+  },
+  {
+    readOnly: true,
+    name: "asana_get_parent_goals",
+    description:
+      "List the goals that this goal supports (one level up the goal tree).",
+    inputSchema: {
+      goal_gid: z.string().describe("GID of the goal."),
+      opt_fields: z
+        .string()
+        .optional()
+        .describe(
+          "Comma-separated extra fields. Useful values: `name,owner.name,status,due_on`.",
+        ),
+    },
+    handler: async (client, { goal_gid, opt_fields }) =>
+      jsonResponse(await client.getParentGoals(goal_gid, { opt_fields })),
+  },
+  {
+    readOnly: false,
+    name: "asana_add_supporting_relationship",
+    description:
+      "Link a sub-goal, project, portfolio or task as supporting a goal, optionally weighting its contribution to the goal's progress.",
+    inputSchema: {
+      goal_gid: z.string().describe("GID of the goal being supported."),
+      supporting_resource: z
+        .string()
+        .describe("GID of the supporting goal, project, portfolio or task."),
+      contribution_weight: z
+        .number()
+        .min(0)
+        .max(1)
+        .optional()
+        .describe("Share of the goal's progress driven by this resource, 0-1."),
+      opt_fields: z
+        .string()
+        .optional()
+        .describe(
+          "Comma-separated extra fields. Useful values: `contribution_weight,supporting_resource.name`.",
+        ),
+    },
+    idempotent: true,
+    handler: async (client, { goal_gid, opt_fields, ...data }) =>
+      jsonResponse(
+        await client.addSupportingRelationship(goal_gid, data, { opt_fields }),
+      ),
+  },
+  {
+    readOnly: false,
+    name: "asana_remove_supporting_relationship",
+    description:
+      "Unlink a supporting resource from a goal. The goal and the resource both remain; only the link is removed.",
+    inputSchema: {
+      goal_gid: z.string().describe("GID of the supported goal."),
+      supporting_resource: z
+        .string()
+        .describe("GID of the resource to unlink."),
+    },
+    destructive: false,
+    handler: async (client, { goal_gid, supporting_resource }) =>
+      jsonResponse(
+        await client.removeSupportingRelationship(
+          goal_gid,
+          supporting_resource,
+        ),
+      ),
+  },
+  {
+    readOnly: false,
+    name: "asana_set_goal_metric",
+    description:
+      "Define how a goal is measured: a numeric target with an initial value, unit (none, percentage, currency) and precision. Use asana_set_goal_progress afterwards to report progress.",
+    inputSchema: {
+      goal_gid: z.string().describe("GID of the goal."),
+      initial_number_value: z.number().describe("Starting value."),
+      target_number_value: z
+        .number()
+        .describe("Value at which the goal is achieved."),
+      current_number_value: z
+        .number()
+        .optional()
+        .describe("Current value, if already known."),
+      unit: z
+        .enum(["none", "percentage", "currency"])
+        .optional()
+        .describe("Display unit. Percentages are fractions: 0.25 = 25%."),
+      currency_code: z
+        .string()
+        .optional()
+        .describe("ISO 4217 code when unit is currency, e.g. `USD`."),
+      precision: z
+        .number()
+        .int()
+        .min(0)
+        .max(6)
+        .optional()
+        .describe("Decimal places to display."),
+      opt_fields: z
+        .string()
+        .optional()
+        .describe(
+          "Comma-separated extra fields. Useful values: `metric,metric.current_display_value`.",
+        ),
+    },
+    handler: async (client, { goal_gid, opt_fields, ...data }) =>
+      jsonResponse(await client.setGoalMetric(goal_gid, data, { opt_fields })),
+  },
+  {
+    readOnly: false,
+    name: "asana_set_goal_progress",
+    description:
+      "Update a goal's current metric value (its progress). The goal must already have a metric (see asana_set_goal_metric). Percentages are fractions: 0.4 = 40%.",
+    inputSchema: {
+      goal_gid: z.string().describe("GID of the goal."),
+      current_number_value: z.number().describe("New current value."),
+      opt_fields: z
+        .string()
+        .optional()
+        .describe(
+          "Comma-separated extra fields. Useful values: `metric.current_display_value,metric.target_number_value`.",
+        ),
+    },
+    idempotent: true,
+    handler: async (client, { goal_gid, current_number_value, opt_fields }) =>
+      jsonResponse(
+        await client.setGoalMetricCurrentValue(goal_gid, current_number_value, {
+          opt_fields,
+        }),
+      ),
+  },
 ];

@@ -102,4 +102,65 @@ export const storyTools: ToolEntry[] = [
       }
     },
   },
+  {
+    readOnly: false,
+    name: "asana_update_story",
+    description:
+      "Edit a comment's text, pin or unpin it, or add/remove your emoji reaction. Only comments you wrote can have their text edited; system stories cannot be edited.",
+    inputSchema: {
+      story_gid: z.string().describe("GID of the comment (story)."),
+      text: z.string().optional().describe("New plain-text content."),
+      html_text: z
+        .string()
+        .optional()
+        .describe(
+          "New rich-text content wrapped in `<body>`; used instead of text when given.",
+        ),
+      is_pinned: z
+        .boolean()
+        .optional()
+        .describe("Pin (true) or unpin (false) the comment."),
+      emoji: z
+        .string()
+        .optional()
+        .describe("Emoji to react with, e.g. `🎉`. Requires `reacted`."),
+      reacted: z
+        .boolean()
+        .optional()
+        .describe("true adds your reaction, false removes it."),
+      opt_fields: z
+        .string()
+        .optional()
+        .describe(
+          "Comma-separated extra fields. Useful values: `text,is_pinned,is_edited,reaction_summary`.",
+        ),
+    },
+    handler: async (
+      client,
+      { story_gid, html_text, text, opt_fields, ...rest },
+    ) => {
+      if (html_text) {
+        const errors = validateAsanaXml(html_text);
+        if (errors.length > 0) return xmlPreValidationErrorResponse(errors);
+      }
+      return jsonResponse(
+        await client.updateStory(
+          story_gid,
+          { ...rest, ...(html_text ? { html_text } : text ? { text } : {}) },
+          { opt_fields },
+        ),
+      );
+    },
+  },
+  {
+    readOnly: false,
+    name: "asana_delete_story",
+    description:
+      "Permanently delete a comment you wrote. This cannot be undone.",
+    inputSchema: {
+      story_gid: z.string().describe("GID of the comment (story) to delete."),
+    },
+    handler: async (client, { story_gid }) =>
+      jsonResponse(await client.deleteStory(story_gid)),
+  },
 ];

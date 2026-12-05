@@ -1,8 +1,7 @@
-import Asana from "asana";
 import { cacheDisabled, maxConcurrency } from "./config.js";
 import { cacheKey, TTL, TTLCache } from "./lib/cache.js";
 import { logError } from "./lib/logging.js";
-import { mapWithConcurrency, RateLimiter } from "./lib/rate-limiter.js";
+import { RateLimiter } from "./lib/rate-limiter.js";
 import {
   searchTasksWindowed as runWindowedSearch,
   type WindowedOpts,
@@ -10,96 +9,288 @@ import {
   type WindowField,
 } from "./lib/windowed-search.js";
 
-// Standard opts accepted by most Asana list/get endpoints
+/** Asana resources are open-ended JSON; consumers pick the fields they asked for. */
+// Deliberate boundary type: tools forward Asana payloads verbatim and read
+// fields selected via opt_fields, so a full schema would duplicate the API spec.
+/** A custom field value as embedded in a task. */
+export interface CustomFieldValue extends AsanaRef {
+  type?: string;
+  display_value?: string | null;
+  enum_value?: AsanaRef | null;
+}
+
+/** Compact reference to another Asana resource. */
+export interface AsanaRef {
+  gid: string;
+  name?: string;
+  resource_type?: string;
+}
+
+interface AsanaFields {
+  gid: string;
+  name: string;
+  resource_type?: string;
+  resource_subtype?: string;
+  // Narrow, non-null types for the fields prompts annotate; Asana omits
+  // fields not requested via opt_fields rather than nulling them.
+  type: string;
+  text?: string;
+  notes?: string | null;
+  completed?: boolean;
+  created_at: string;
+  due_on?: string | null;
+  display_value?: string | null;
+  completed_at?: string | null;
+  assignee?: AsanaRef | null;
+  projects?: AsanaRef[];
+  tags?: AsanaRef[];
+  [field: string]: any;
+}
+
+/** An Asana resource as returned by the API. */
+export interface AsanaObject extends AsanaFields {
+  custom_fields?: CustomFieldValue[];
+}
+
+/** A search hit whose custom fields are flattened to `"Name (gid)": value`. */
+export interface SearchTask extends AsanaFields {
+  custom_fields?: Record<string, string | null>;
+}
+/** Request body sent inside Asana's `data` envelope. */
+type Payload = Record<string, any>;
+/** Standard opts accepted by most Asana list/get endpoints. */
 type WrapperOpts = { opt_fields?: string; limit?: number; offset?: string };
+type Query = Record<string, unknown>;
 
-/** Pagination cursor returned by Asana list endpoints */
+/** Pagination cursor returned by Asana list endpoints. */
 export type NextPage = { offset: string; path: string; uri: string } | null;
-/** Wrapper return type for all list methods — includes data array and pagination cursor */
-export type Paginated<T> = { data: T[]; next_page: NextPage };
+/** Wrapper return type for all list methods: data array plus pagination cursor. */
+export type Paginated<T = AsanaObject> = { data: T[]; next_page: NextPage };
 
+const DEFAULT_BASE_URL = "https://app.asana.com/api/1.0";
+/** Per-request ceiling; a hung socket must not hold a limiter slot forever. */
+const REQUEST_TIMEOUT_MS = 60_000;
 /** Page size used when this wrapper drives pagination itself. */
 const PAGE_LIMIT = 100;
 /** Default ceiling on pages fetched by {@link AsanaClientWrapper.getAllStoriesForTask}. */
 const DEFAULT_MAX_STORY_PAGES = 10;
+const USER_AGENT =
+  "asana-mcp-server (+https://github.com/BLZvi/asana-mcp-server)";
 
+/** Search filters exposed with underscores (MCP-friendly) mapped to Asana's dotted names. */
+const SEARCH_KEY_MAP: Record<string, string> = Object.fromEntries(
+  [
+    "portfolios_any",
+    "assignee_any",
+    "assignee_not",
+    "projects_any",
+    "projects_not",
+    "projects_all",
+    "sections_any",
+    "sections_not",
+    "sections_all",
+    "tags_any",
+    "tags_not",
+    "tags_all",
+    "teams_any",
+    "followers_any",
+    "followers_not",
+    "created_by_any",
+    "created_by_not",
+    "assigned_by_any",
+    "assigned_by_not",
+    "liked_by_not",
+    "commented_on_by_not",
+    "due_on_before",
+    "due_on_after",
+    "due_at_before",
+    "due_at_after",
+    "start_on_before",
+    "start_on_after",
+    "created_on_before",
+    "created_on_after",
+    "created_at_before",
+    "created_at_after",
+    "completed_on_before",
+    "completed_on_after",
+    "completed_at_before",
+    "completed_at_after",
+    "modified_on_before",
+    "modified_on_after",
+    "modified_at_before",
+    "modified_at_after",
+  ].map((key) => {
+    const cut = key.lastIndexOf("_");
+    return [key, `${key.slice(0, cut)}.${key.slice(cut + 1)}`];
+  }),
+);
+
+/**
+ * A failed Asana call.
+ *
+ * Shaped so `extractStatus`, `extractRetryAfterMs` and `errorSummary` read it
+ * without special cases. Unlike the official SDK's errors it carries no request
+ * object, so the bearer token can never ride along into a log line.
+ */
+export class AsanaApiError extends Error {
+  readonly status: number;
+  readonly response: { status: number; headers: Headers; body: unknown };
+
+  constructor(status: number, headers: Headers, body: unknown) {
+    const errors = (body as { errors?: { message?: unknown }[] } | null)
+      ?.errors;
+    const first = Array.isArray(errors) ? errors[0]?.message : undefined;
+    super(typeof first === "string" ? first : `Asana API responded ${status}`);
+    this.name = "AsanaApiError";
+    this.status = status;
+    this.response = { status, headers, body };
+  }
+}
+
+export interface AsanaClientOptions {
+  /** Override the API root (tests, proxies). */
+  baseUrl?: string;
+  /** Inject a fetch implementation (tests). */
+  fetch?: typeof fetch;
+  /** Override the limiter (tests). */
+  limiter?: RateLimiter;
+}
+
+/** Append defined, non-empty params to a URL's query string. */
+function appendQuery(url: URL, query: Query | undefined): void {
+  if (!query) return;
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null || value === "") continue;
+    url.searchParams.set(
+      key,
+      Array.isArray(value) ? value.join(",") : String(value),
+    );
+  }
+}
+
+/** Collapse each custom field to `"Name (gid)": display value` for compact search output. */
+function flattenCustomFields(task: AsanaObject): SearchTask {
+  const { custom_fields, ...rest } = task;
+  if (!Array.isArray(custom_fields)) return rest;
+  const flat: Record<string, string | null> = {};
+  for (const field of custom_fields) {
+    let value = field.display_value ?? null;
+    if (field.type === "enum" && field.enum_value) {
+      value = `${field.display_value} (${field.enum_value.gid})`;
+    }
+    flat[`${field.name} (${field.gid})`] = value;
+  }
+  return { ...rest, custom_fields: flat };
+}
+
+/**
+ * Thin, dependency-free Asana REST client.
+ *
+ * Every network call goes through {@link request}, which applies the shared
+ * concurrency limit and retry policy. Successful writes bump the cache
+ * generation so no read served afterwards can predate the write.
+ */
 export class AsanaClientWrapper {
-  private workspaces: Asana.WorkspacesApi;
-  private projects: Asana.ProjectsApi;
-  private tasks: Asana.TasksApi;
-  private stories: Asana.StoriesApi;
-  private projectStatuses: Asana.ProjectStatusesApi;
-  private tags: Asana.TagsApi;
-  private customFieldSettings: Asana.CustomFieldSettingsApi;
-  private sections: Asana.SectionsApi;
-  private portfolios: Asana.PortfoliosApi;
-  private goals: Asana.GoalsApi;
-  private timePeriods: Asana.TimePeriodsApi;
-  private timeTrackingEntries: Asana.TimeTrackingEntriesApi;
-  private users: Asana.UsersApi;
-  private teams: Asana.TeamsApi;
-  private attachments: Asana.AttachmentsApi;
-  private customFields: Asana.CustomFieldsApi;
-  private typeahead: Asana.TypeaheadApi;
+  private readonly baseUrl: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly headers: Record<string, string>;
+  private readonly limiter: RateLimiter;
+  /** Short-lived response cache for slow-moving reads. */
+  private readonly cache = new TTLCache();
 
-  /** Caps concurrency, paces dispatches and retries throttled/transient failures. */
-  private limiter = new RateLimiter({ maxConcurrent: maxConcurrency });
-  /** Short-lived response cache. Only a conservative subset of reads use it. */
-  private cache = new TTLCache();
-
-  constructor(token: string) {
-    const client = Asana.ApiClient.instance;
-    client.authentications.token.accessToken = token;
-
-    // Initialize API instances
-    this.workspaces = new Asana.WorkspacesApi();
-    this.projects = new Asana.ProjectsApi();
-    this.tasks = new Asana.TasksApi();
-    this.stories = new Asana.StoriesApi();
-    this.projectStatuses = new Asana.ProjectStatusesApi();
-    this.tags = new Asana.TagsApi();
-    this.customFieldSettings = new Asana.CustomFieldSettingsApi();
-    this.sections = new Asana.SectionsApi();
-    this.portfolios = new Asana.PortfoliosApi();
-    this.goals = new Asana.GoalsApi();
-    this.timePeriods = new Asana.TimePeriodsApi();
-    this.timeTrackingEntries = new Asana.TimeTrackingEntriesApi();
-    this.users = new Asana.UsersApi();
-    this.teams = new Asana.TeamsApi();
-    this.attachments = new Asana.AttachmentsApi();
-    this.customFields = new Asana.CustomFieldsApi();
-    this.typeahead = new Asana.TypeaheadApi();
+  constructor(token: string, opts: AsanaClientOptions = {}) {
+    this.baseUrl = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+    this.fetchImpl = opts.fetch ?? fetch;
+    this.limiter =
+      opts.limiter ?? new RateLimiter({ maxConcurrent: maxConcurrency });
+    this.headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "User-Agent": USER_AGENT,
+    };
   }
 
   // ---------------------------------------------------------------------------
-  // Infrastructure helpers
-  //
-  // Every call that touches the network goes through `limited`. Writes included:
-  // they spend the same rate budget as reads, they are simply never cached.
-  //
-  // IMPORTANT: `limited` must never be nested — an outer call holds a semaphore
-  // slot while awaiting inner calls that need their own slot, which deadlocks
-  // once enough outer calls run concurrently. Methods that fan out (e.g.
-  // `getMultipleTasksByGid`) therefore delegate to already-limited methods
-  // instead of wrapping themselves.
+  // Transport
   // ---------------------------------------------------------------------------
 
-  /** Run an API call under the shared concurrency limit, pacing and retry policy. */
-  private async limited<T>(fn: () => Promise<T>): Promise<T> {
-    return this.limiter.run(fn);
+  /**
+   * One Asana call: limiter slot, retry on 429/5xx, JSON envelope unwrapped.
+   * Returns the full envelope (`{ data, next_page? }`).
+   *
+   * Never call `request` from inside another `request`'s callback: a held
+   * limiter slot waiting on a nested one deadlocks under load.
+   */
+  private async request(
+    method: "GET" | "POST" | "PUT" | "DELETE",
+    path: string,
+    opts: { query?: Query; data?: unknown; form?: FormData } = {},
+  ): Promise<AsanaObject> {
+    const url = new URL(this.baseUrl + path);
+    appendQuery(url, opts.query);
+
+    const headers: Record<string, string> = { ...this.headers };
+    let body: string | FormData | undefined;
+    if (opts.form) {
+      body = opts.form;
+    } else if (opts.data !== undefined) {
+      headers["Content-Type"] = "application/json";
+      body = JSON.stringify({ data: opts.data });
+    }
+
+    const envelope = await this.limiter.run(async () => {
+      const response = await this.fetchImpl(url, {
+        method,
+        headers,
+        body,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      const text = await response.text();
+      let parsed: unknown = null;
+      if (text !== "") {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = { errors: [{ message: text.slice(0, 200) }] };
+        }
+      }
+      if (!response.ok) {
+        throw new AsanaApiError(response.status, response.headers, parsed);
+      }
+      return (parsed ?? {}) as AsanaObject;
+    });
+
+    if (method !== "GET") this.cache.clear();
+    return envelope;
+  }
+
+  private async get<T = AsanaObject>(path: string, query?: Query): Promise<T> {
+    return (await this.request("GET", path, { query })).data;
+  }
+
+  private async list(path: string, query?: Query): Promise<Paginated> {
+    const envelope = await this.request("GET", path, { query });
+    return { data: envelope.data ?? [], next_page: envelope.next_page ?? null };
+  }
+
+  private async send(
+    method: "POST" | "PUT",
+    path: string,
+    data: unknown,
+    query?: Query,
+  ): Promise<AsanaObject> {
+    return (await this.request(method, path, { data, query })).data;
+  }
+
+  private async remove(path: string): Promise<AsanaObject> {
+    return (await this.request("DELETE", path)).data ?? {};
   }
 
   /**
-   * Memoise `fn` under `key` for `ttlMs`.
-   *
-   * Bypassed entirely when `ASANA_CACHE_DISABLED=true`. Failures are never
-   * cached, and concurrent callers for the same key share one invocation.
-   *
-   * Note: cached values are returned by reference, so callers must treat them
-   * as read-only. Every current caller only serialises them into an MCP
-   * response, so this is safe today.
+   * Memoise `fn` under `key` for `ttlMs`. Bypassed when `ASANA_CACHE_DISABLED=true`.
+   * Cached values are shared by reference: callers must treat them as read-only.
    */
-  private async cached<T>(
+  private cached<T>(
     key: string,
     ttlMs: number,
     fn: () => Promise<T>,
@@ -108,388 +299,429 @@ export class AsanaClientWrapper {
     return this.cache.getOrSet(key, ttlMs, fn);
   }
 
-  /** Drop every cached response. Useful after a mutation or between prompts. */
+  /** Follow `next_page.offset` until exhausted or `maxPages` is reached. */
+  private async listAll(
+    path: string,
+    query: Query,
+    maxPages: number,
+  ): Promise<{
+    data: AsanaObject[];
+    pagesFetched: number;
+    truncated: boolean;
+  }> {
+    const data: AsanaObject[] = [];
+    let offset: string | undefined;
+    let pagesFetched = 0;
+    do {
+      const page = await this.list(path, {
+        limit: PAGE_LIMIT,
+        ...query,
+        offset,
+      });
+      data.push(...page.data);
+      pagesFetched++;
+      offset = page.next_page?.offset;
+    } while (offset && pagesFetched < maxPages);
+    return { data, pagesFetched, truncated: Boolean(offset) };
+  }
+
+  /** Drop every cached response. */
   clearCache(): void {
     this.cache.clear();
   }
 
-  async listWorkspaces(
-    opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.WorkspaceBase>> {
-    return this.cached(cacheKey("listWorkspaces", [opts]), TTL.REFERENCE, () =>
-      this.limited(async () => {
-        const response = await this.workspaces.getWorkspaces(opts);
-        return { data: response.data, next_page: response.next_page ?? null };
-      }),
+  // ---------------------------------------------------------------------------
+  // Workspaces, users, teams
+  // ---------------------------------------------------------------------------
+
+  listWorkspaces(opts: WrapperOpts = {}): Promise<Paginated> {
+    return this.cached(cacheKey("listWorkspaces", opts), TTL.REFERENCE, () =>
+      this.list("/workspaces", opts),
     );
   }
 
+  getUser(userGid: string, opts: WrapperOpts = {}): Promise<AsanaObject> {
+    return this.get(`/users/${userGid}`, opts);
+  }
+
+  getUsersForWorkspace(
+    workspaceGid: string,
+    opts: WrapperOpts = {},
+  ): Promise<Paginated> {
+    return this.cached(
+      cacheKey("getUsersForWorkspace", [workspaceGid, opts]),
+      TTL.REFERENCE,
+      () => this.list(`/workspaces/${workspaceGid}/users`, opts),
+    );
+  }
+
+  getTeam(teamGid: string, opts: WrapperOpts = {}): Promise<AsanaObject> {
+    return this.get(`/teams/${teamGid}`, opts);
+  }
+
+  getTeamsForWorkspace(
+    workspaceGid: string,
+    opts: WrapperOpts = {},
+  ): Promise<Paginated> {
+    return this.cached(
+      cacheKey("getTeamsForWorkspace", [workspaceGid, opts]),
+      TTL.REFERENCE,
+      () => this.list(`/workspaces/${workspaceGid}/teams`, opts),
+    );
+  }
+
+  typeaheadForWorkspace(
+    workspace: string,
+    resourceType: string,
+    opts: { query?: string; count?: number; opt_fields?: string } = {},
+  ): Promise<AsanaObject[]> {
+    return this.get(`/workspaces/${workspace}/typeahead`, {
+      ...opts,
+      resource_type: resourceType,
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Search
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Projects whose name matches `namePattern` (case-insensitive regex).
+   * The full workspace listing is cached briefly; any write invalidates it.
+   */
   async searchProjects(
     workspace: string,
     namePattern: string,
-    archived: boolean = false,
+    archived = false,
     opts: WrapperOpts = {},
-  ): Promise<Asana.ProjectBase[]> {
+  ): Promise<AsanaObject[]> {
     const pattern = new RegExp(namePattern, "i");
-    const allProjects: Asana.ProjectBase[] = [];
-    let offset: string | undefined;
-
-    do {
-      const params: Asana.Opts = { archived, limit: PAGE_LIMIT, ...opts };
-      if (offset) params.offset = offset;
-      const response = await this.limited(() =>
-        this.projects.getProjectsForWorkspace(workspace, params),
-      );
-      allProjects.push(...response.data);
-      offset = response.next_page?.offset;
-    } while (offset);
-
-    return allProjects.filter((project) => pattern.test(project.name));
+    const { data } = await this.cached(
+      cacheKey("searchProjects", [workspace, archived, opts.opt_fields]),
+      TTL.CURRENT,
+      () =>
+        this.listAll(
+          `/workspaces/${workspace}/projects`,
+          { archived, opt_fields: opts.opt_fields },
+          Number.POSITIVE_INFINITY,
+        ),
+    );
+    return data.filter((project) => pattern.test(project.name));
   }
 
   async searchTasks(
     workspace: string,
-    searchOpts: any = {},
-  ): Promise<Paginated<any>> {
-    // Extract known parameters
-    const {
-      text,
-      resource_subtype,
-      completed,
-      is_subtask,
-      has_attachment,
-      is_blocked,
-      is_blocking,
-      sort_by,
-      sort_ascending,
-      opt_fields,
-      ...otherOpts
-    } = searchOpts;
-
-    // Build search parameters
-    const searchParams: any = {
-      ...otherOpts, // Include any additional filter parameters
-    };
-
-    // Map underscore parameter names to dot-notation for Asana API
-    // (e.g., sections_all -> sections.all)
-    const keyMappings: { [key: string]: string } = {
-      portfolios_any: "portfolios.any",
-      assignee_any: "assignee.any",
-      assignee_not: "assignee.not",
-      projects_any: "projects.any",
-      projects_not: "projects.not",
-      projects_all: "projects.all",
-      sections_any: "sections.any",
-      sections_not: "sections.not",
-      sections_all: "sections.all",
-      tags_any: "tags.any",
-      tags_not: "tags.not",
-      tags_all: "tags.all",
-      teams_any: "teams.any",
-      followers_any: "followers.any",
-      followers_not: "followers.not",
-      created_by_any: "created_by.any",
-      created_by_not: "created_by.not",
-      assigned_by_any: "assigned_by.any",
-      assigned_by_not: "assigned_by.not",
-      liked_by_not: "liked_by.not",
-      commented_on_by_not: "commented_on_by.not",
-      due_on_before: "due_on.before",
-      due_on_after: "due_on.after",
-      due_at_before: "due_at.before",
-      due_at_after: "due_at.after",
-      start_on_before: "start_on.before",
-      start_on_after: "start_on.after",
-      created_on_before: "created_on.before",
-      created_on_after: "created_on.after",
-      created_at_before: "created_at.before",
-      created_at_after: "created_at.after",
-      completed_on_before: "completed_on.before",
-      completed_on_after: "completed_on.after",
-      completed_at_before: "completed_at.before",
-      completed_at_after: "completed_at.after",
-      modified_on_before: "modified_on.before",
-      modified_on_after: "modified_on.after",
-      modified_at_before: "modified_at.before",
-      modified_at_after: "modified_at.after",
-    };
-
-    for (const [underscoreKey, dotKey] of Object.entries(keyMappings)) {
-      if (searchParams[underscoreKey] !== undefined) {
-        searchParams[dotKey] = searchParams[underscoreKey];
-        delete searchParams[underscoreKey];
-      }
+    searchOpts: Query = {},
+  ): Promise<Paginated<SearchTask>> {
+    const { custom_fields, ...rest } = searchOpts;
+    const query: Query = {};
+    for (const [key, value] of Object.entries(rest)) {
+      query[SEARCH_KEY_MAP[key] ?? key] = value;
     }
 
-    // Handle custom fields if provided
-    if (searchOpts.custom_fields) {
-      if (typeof searchOpts.custom_fields === "string") {
+    if (custom_fields) {
+      let fields = custom_fields;
+      if (typeof fields === "string") {
         try {
-          searchOpts.custom_fields = JSON.parse(searchOpts.custom_fields);
+          fields = JSON.parse(fields);
         } catch (err) {
-          if (err instanceof Error) {
-            err.message = `custom_fields must be a JSON object : ${err.message}`;
-          }
-          throw err;
+          throw new Error(
+            `custom_fields must be a JSON object: ${(err as Error).message}`,
+          );
         }
       }
-      Object.entries(searchOpts.custom_fields).forEach(([key, value]) => {
-        searchParams[`custom_fields.${key}`] = value;
-      });
-      delete searchParams.custom_fields; // Remove the custom_fields object since we've processed it
+      for (const [key, value] of Object.entries(fields)) {
+        query[`custom_fields.${key}`] = value;
+      }
     }
 
-    // Add optional parameters if provided
-    if (text) searchParams.text = text;
-    if (resource_subtype) searchParams.resource_subtype = resource_subtype;
-    if (completed !== undefined) searchParams.completed = completed;
-    if (is_subtask !== undefined) searchParams.is_subtask = is_subtask;
-    if (has_attachment !== undefined)
-      searchParams.has_attachment = has_attachment;
-    if (is_blocked !== undefined) searchParams.is_blocked = is_blocked;
-    if (is_blocking !== undefined) searchParams.is_blocking = is_blocking;
-    if (sort_by) searchParams.sort_by = sort_by;
-    if (sort_ascending !== undefined)
-      searchParams.sort_ascending = sort_ascending;
-    if (opt_fields) searchParams.opt_fields = opt_fields;
-
-    const response = await this.limited(() =>
-      this.tasks.searchTasksForWorkspace(workspace, searchParams),
+    const page = await this.list(
+      `/workspaces/${workspace}/tasks/search`,
+      query,
     );
-
-    // Transform the response to simplify custom fields if present
-    const transformedData = response.data.map((task: Asana.TaskBase) => {
-      if (!task.custom_fields) return task;
-
-      return {
-        ...task,
-        custom_fields: task.custom_fields.reduce(
-          (acc: Record<string, string | null>, field) => {
-            const key = `${field.name} (${field.gid})`;
-            let value = field.display_value ?? null;
-
-            // For enum fields with a value, include the enum option GID
-            if (field.type === "enum" && field.enum_value) {
-              value = `${field.display_value} (${field.enum_value.gid})`;
-            }
-
-            acc[key] = value;
-            return acc;
-          },
-          {},
-        ),
-      };
-    });
-
-    return { data: transformedData, next_page: response.next_page ?? null };
+    return {
+      data: page.data.map(flattenCustomFields),
+      next_page: page.next_page,
+    };
   }
 
   /**
    * Exhaustive task search over a date range.
    *
-   * Asana's search endpoint caps at 100 results with no offset pagination, so
-   * {@link searchTasks} silently truncates on wide ranges. This slices the range
-   * into windows, bisects any window that saturates, and reports exactly what
-   * was and was not covered. Prefer this over {@link searchTasks} whenever the
-   * caller needs a complete set rather than a sample.
+   * Asana's search endpoint caps at 100 results with no pagination, so
+   * {@link searchTasks} silently truncates wide ranges. This slices the range
+   * into windows, bisects saturated ones, and reports exact coverage.
    */
-  async searchTasksWindowed(
+  searchTasksWindowed(
     workspace: string,
-    baseOpts: any = {},
+    baseOpts: Query,
     range: { field: WindowField; from: string; to: string },
     opts: WindowedOpts = {},
   ): Promise<WindowedResult> {
-    // Each inner searchTasks call is already rate-limited, so the windowed
-    // driver must not take a slot of its own (see `limited` note above).
     return runWindowedSearch(
       (o) => this.searchTasks(workspace, o),
       baseOpts,
       range,
-      opts,
+      { concurrency: maxConcurrency, ...opts },
     );
   }
 
-  async getTask(
-    taskId: string,
-    opts: WrapperOpts = {},
-  ): Promise<Asana.TaskBase> {
-    return this.limited(async () => {
-      const response = await this.tasks.getTask(taskId, opts);
-      return response.data;
-    });
+  // ---------------------------------------------------------------------------
+  // Tasks
+  // ---------------------------------------------------------------------------
+
+  getTask(taskId: string, opts: WrapperOpts = {}): Promise<AsanaObject> {
+    return this.get(`/tasks/${taskId}`, opts);
   }
 
-  async createTask(projectId: string, data: any): Promise<Asana.TaskBase> {
-    // Extract memberships if provided
-    const { memberships, projects: dataProjects, ...restData } = data;
+  async getMultipleTasksByGid(
+    taskIds: string[],
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject[]> {
+    if (taskIds.length > 25) throw new Error("Maximum of 25 task IDs allowed");
+    // Each getTask is individually limited; the limiter bounds the fan-out.
+    return Promise.all(taskIds.map((taskId) => this.getTask(taskId, opts)));
+  }
 
-    // Build task data
-    const taskPayload: any = {
-      ...restData,
-      // Handle resource_subtype if provided
+  createTask(projectId: string, data: Payload): Promise<AsanaObject> {
+    const { memberships, projects, ...rest } = data;
+    const payload: Payload = {
+      ...rest,
       resource_subtype: data.resource_subtype || "default_task",
-      // Handle custom_fields if provided
       custom_fields: data.custom_fields || {},
     };
 
-    // If memberships are provided, use them (allows section placement)
-    if (memberships && Array.isArray(memberships) && memberships.length > 0) {
-      // Ensure projectId is included in memberships
-      const hasProjectId = memberships.some(
-        (m: any) => m.project === projectId,
-      );
-      if (!hasProjectId) {
-        taskPayload.memberships = [{ project: projectId }, ...memberships];
-      } else {
-        taskPayload.memberships = memberships;
-      }
+    if (Array.isArray(memberships) && memberships.length > 0) {
+      // Memberships allow section placement; the target project must be among them.
+      payload.memberships = memberships.some(
+        (m: AsanaObject) => m.project === projectId,
+      )
+        ? memberships
+        : [{ project: projectId }, ...memberships];
     } else {
-      // Fall back to projects array
-      const projects = dataProjects || [];
-      if (!projects.includes(projectId)) {
-        projects.push(projectId);
-      }
-      taskPayload.projects = projects;
+      const list: string[] = Array.isArray(projects) ? [...projects] : [];
+      if (!list.includes(projectId)) list.push(projectId);
+      payload.projects = list;
     }
 
-    const taskData = { data: taskPayload };
-    return this.limited(async () => {
-      const response = await this.tasks.createTask(taskData);
-      return response.data;
+    return this.send("POST", "/tasks", payload);
+  }
+
+  updateTask(taskId: string, data: Payload): Promise<AsanaObject> {
+    return this.send("PUT", `/tasks/${taskId}`, {
+      ...data,
+      resource_subtype: data.resource_subtype || undefined,
+      custom_fields: data.custom_fields || undefined,
     });
   }
 
-  async getStoriesForTask(
+  deleteTask(taskId: string): Promise<AsanaObject> {
+    return this.remove(`/tasks/${taskId}`);
+  }
+
+  createSubtask(
+    parentTaskId: string,
+    data: Payload,
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    return this.send("POST", `/tasks/${parentTaskId}/subtasks`, data, opts);
+  }
+
+  setParentForTask(
+    data: Payload,
     taskId: string,
     opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.StoryBase>> {
-    // Story history is append-only: once written, a story never changes.
+  ): Promise<AsanaObject> {
+    return this.send("POST", `/tasks/${taskId}/setParent`, data, opts);
+  }
+
+  getSubtasksForTask(
+    taskGid: string,
+    opts: WrapperOpts = {},
+  ): Promise<Paginated> {
+    return this.list(`/tasks/${taskGid}/subtasks`, opts);
+  }
+
+  getTasksForProject(
+    projectGid: string,
+    opts: WrapperOpts = {},
+  ): Promise<Paginated> {
+    return this.list(`/projects/${projectGid}/tasks`, opts);
+  }
+
+  getTasksForSection(
+    sectionGid: string,
+    opts: WrapperOpts = {},
+  ): Promise<Paginated> {
+    return this.list(`/sections/${sectionGid}/tasks`, opts);
+  }
+
+  getTasksForTag(tagGid: string, opts: WrapperOpts = {}): Promise<Paginated> {
+    return this.list(`/tags/${tagGid}/tasks`, opts);
+  }
+
+  addTaskDependencies(
+    taskId: string,
+    dependencies: string[],
+  ): Promise<AsanaObject> {
+    return this.send("POST", `/tasks/${taskId}/addDependencies`, {
+      dependencies,
+    });
+  }
+
+  addTaskDependents(
+    taskId: string,
+    dependents: string[],
+  ): Promise<AsanaObject> {
+    return this.send("POST", `/tasks/${taskId}/addDependents`, { dependents });
+  }
+
+  addProjectToTask(
+    taskId: string,
+    projectId: string,
+    data: Payload = {},
+  ): Promise<AsanaObject> {
+    const { section, insert_after, insert_before } = data;
+    return this.send("POST", `/tasks/${taskId}/addProject`, {
+      project: projectId,
+      section: section || undefined,
+      insert_after: insert_after || undefined,
+      insert_before: insert_before || undefined,
+    });
+  }
+
+  removeProjectFromTask(
+    taskId: string,
+    projectId: string,
+  ): Promise<AsanaObject> {
+    return this.send("POST", `/tasks/${taskId}/removeProject`, {
+      project: projectId,
+    });
+  }
+
+  addTagToTask(taskGid: string, tagGid: string): Promise<AsanaObject> {
+    return this.send("POST", `/tasks/${taskGid}/addTag`, { tag: tagGid });
+  }
+
+  removeTagFromTask(taskGid: string, tagGid: string): Promise<AsanaObject> {
+    return this.send("POST", `/tasks/${taskGid}/removeTag`, { tag: tagGid });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Stories
+  // ---------------------------------------------------------------------------
+
+  getStoriesForTask(
+    taskId: string,
+    opts: WrapperOpts = {},
+  ): Promise<Paginated> {
     return this.cached(
       cacheKey("getStoriesForTask", [taskId, opts]),
       TTL.HISTORICAL,
-      () =>
-        this.limited(async () => {
-          const response = await this.stories.getStoriesForTask(taskId, opts);
-          return { data: response.data, next_page: response.next_page ?? null };
-        }),
+      () => this.list(`/tasks/${taskId}/stories`, opts),
     );
   }
 
   /**
-   * Every story on a task, following `next_page.offset` to exhaustion.
-   *
-   * {@link getStoriesForTask} returns a single page, so any caller reasoning
-   * over a task's full history (status changes, comment counts) needs this
-   * instead. `truncated` is true when `maxPages` was reached while Asana still
-   * had more to give — the caller must not treat the result as complete.
+   * Every story on a task, following pagination up to `maxPages`.
+   * `truncated` is true when Asana still had more; the caller must not treat
+   * the result as complete.
    */
-  async getAllStoriesForTask(
+  getAllStoriesForTask(
     taskId: string,
     opts: { opt_fields?: string; maxPages?: number } = {},
-  ): Promise<{ data: any[]; pagesFetched: number; truncated: boolean }> {
+  ): Promise<{
+    data: Payload[];
+    pagesFetched: number;
+    truncated: boolean;
+  }> {
     const maxPages = Math.max(
       1,
       Math.trunc(opts.maxPages ?? DEFAULT_MAX_STORY_PAGES),
     );
     const optFields = opts.opt_fields;
-
     return this.cached(
-      cacheKey("getAllStoriesForTask", [taskId, { optFields, maxPages }]),
+      cacheKey("getAllStoriesForTask", [taskId, optFields, maxPages]),
       TTL.HISTORICAL,
-      async () => {
-        const data: any[] = [];
-        let offset: string | undefined;
-        let pagesFetched = 0;
-        let truncated = false;
-
-        while (pagesFetched < maxPages) {
-          const params: WrapperOpts = { limit: PAGE_LIMIT };
-          if (optFields) params.opt_fields = optFields;
-          if (offset) params.offset = offset;
-
-          // Each page is limited individually rather than wrapping the whole
-          // loop, so a long pagination run never holds a concurrency slot
-          // hostage between requests.
-          const response = await this.limited(() =>
-            this.stories.getStoriesForTask(taskId, params),
-          );
-
-          data.push(...response.data);
-          pagesFetched++;
-
-          offset = response.next_page?.offset;
-          if (!offset) break;
-
-          if (pagesFetched >= maxPages) truncated = true;
-        }
-
-        return { data, pagesFetched, truncated };
-      },
+      () =>
+        this.listAll(
+          `/tasks/${taskId}/stories`,
+          { opt_fields: optFields },
+          maxPages,
+        ),
     );
   }
 
-  async updateTask(taskId: string, data: any): Promise<Asana.TaskBase> {
-    const body = {
-      data: {
-        ...data,
-        // Handle resource_subtype if provided
-        resource_subtype: data.resource_subtype || undefined,
-        // Handle custom_fields if provided
-        custom_fields: data.custom_fields || undefined,
-      },
-    };
-    const opts = {};
-    return this.limited(async () => {
-      const response = await this.tasks.updateTask(body, taskId, opts);
-      return response.data;
+  createTaskStory(
+    taskId: string,
+    text: string | null = null,
+    opts: WrapperOpts = {},
+    html_text: string | null = null,
+  ): Promise<AsanaObject> {
+    let data: Payload;
+    if (text) data = { text };
+    else if (html_text) data = { html_text };
+    else throw new Error("Either text or html_text must be provided");
+    return this.send("POST", `/tasks/${taskId}/stories`, data, opts);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Projects, sections, statuses
+  // ---------------------------------------------------------------------------
+
+  getProject(projectId: string, opts: WrapperOpts = {}): Promise<AsanaObject> {
+    return this.cached(
+      cacheKey("getProject", [projectId, opts.opt_fields]),
+      TTL.CURRENT,
+      () => this.get(`/projects/${projectId}`, { opt_fields: opts.opt_fields }),
+    );
+  }
+
+  createProject(data: Payload, opts: WrapperOpts = {}): Promise<AsanaObject> {
+    return this.send("POST", "/projects", data, {
+      opt_fields: opts.opt_fields,
     });
   }
 
-  async getProject(
+  updateProject(
+    projectGid: string,
+    data: Payload,
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    return this.send("PUT", `/projects/${projectGid}`, data, {
+      opt_fields: opts.opt_fields,
+    });
+  }
+
+  deleteProject(projectGid: string): Promise<AsanaObject> {
+    return this.remove(`/projects/${projectGid}`);
+  }
+
+  getProjectTaskCounts(
     projectId: string,
     opts: WrapperOpts = {},
-  ): Promise<Asana.ProjectBase> {
-    // Only include opts if opt_fields was actually provided
-    const options = opts.opt_fields ? opts : {};
-    return this.cached(
-      cacheKey("getProject", [projectId, options]),
-      TTL.CURRENT,
-      () =>
-        this.limited(async () => {
-          const response = await this.projects.getProject(projectId, options);
-          return response.data;
-        }),
-    );
+  ): Promise<AsanaObject> {
+    return this.get(`/projects/${projectId}/task_counts`, {
+      opt_fields: opts.opt_fields,
+    });
   }
 
   async getProjectCustomFieldSettings(
     projectId: string,
     opts: WrapperOpts = {},
-  ): Promise<Asana.CustomFieldSettingBase[]> {
-    const options: WrapperOpts = {
+  ): Promise<AsanaObject[]> {
+    const query = {
       limit: PAGE_LIMIT,
       opt_fields:
         opts.opt_fields ||
         "custom_field,custom_field.name,custom_field.gid,custom_field.resource_type,custom_field.type,custom_field.description,custom_field.enum_options,custom_field.enum_options.name,custom_field.enum_options.gid,custom_field.enum_options.enabled",
     };
-
     try {
-      // The cache sits inside the try so a transient failure degrades to `[]`
-      // for this call only — TTLCache never caches a rejection, so the empty
-      // fallback is not persisted for the next 10 minutes.
+      // Failures are never cached, so the `[]` fallback applies to this call only.
       return await this.cached(
-        cacheKey("getProjectCustomFieldSettings", [projectId, options]),
+        cacheKey("getProjectCustomFieldSettings", [projectId, query]),
         TTL.REFERENCE,
-        () =>
-          this.limited(async () => {
-            const response =
-              await this.customFieldSettings.getCustomFieldSettingsForProject(
-                projectId,
-                options,
-              );
-            return response.data;
-          }),
+        () => this.get(`/projects/${projectId}/custom_field_settings`, query),
       );
     } catch (error) {
       logError(
@@ -500,952 +732,668 @@ export class AsanaClientWrapper {
     }
   }
 
-  async getProjectTaskCounts(
+  getProjectSections(
     projectId: string,
     opts: WrapperOpts = {},
-  ): Promise<Asana.TaskCountsBase> {
-    // Only include opts if opt_fields was actually provided
-    const options = opts.opt_fields ? opts : {};
-    return this.limited(async () => {
-      const response = await this.projects.getTaskCountsForProject(
-        projectId,
-        options,
-      );
-      return response.data;
-    });
-  }
-
-  async getProjectSections(
-    projectId: string,
-    opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.SectionBase>> {
-    const options = opts.opt_fields ? opts : {};
+  ): Promise<Paginated> {
     return this.cached(
-      cacheKey("getProjectSections", [projectId, options]),
+      cacheKey("getProjectSections", [projectId, opts.opt_fields]),
       TTL.CURRENT,
       () =>
-        this.limited(async () => {
-          const response = await this.sections.getSectionsForProject(
-            projectId,
-            options,
-          );
-          return {
-            data: response.data,
-            next_page: response.next_page ?? null,
-          };
+        this.list(`/projects/${projectId}/sections`, {
+          opt_fields: opts.opt_fields,
         }),
     );
   }
 
-  async getSection(
-    sectionGid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Asana.SectionBase> {
-    const options = opts.opt_fields ? opts : {};
-    return this.limited(async () => {
-      const response = await this.sections.getSection(sectionGid, options);
-      return response.data;
-    });
+  getSection(sectionGid: string, opts: WrapperOpts = {}): Promise<AsanaObject> {
+    return this.get(`/sections/${sectionGid}`, { opt_fields: opts.opt_fields });
   }
 
-  async createSection(
+  createSection(
     projectGid: string,
-    data: any,
+    data: Payload,
     opts: WrapperOpts = {},
-  ): Promise<Asana.SectionBase> {
-    const options: { body?: { data: any }; opt_fields?: string } = {
-      body: { data },
-    };
-    if (opts.opt_fields) options.opt_fields = opts.opt_fields;
-    return this.limited(async () => {
-      const response = await this.sections.createSectionForProject(
-        projectGid,
-        options,
-      );
-      return response.data;
+  ): Promise<AsanaObject> {
+    return this.send("POST", `/projects/${projectGid}/sections`, data, {
+      opt_fields: opts.opt_fields,
     });
   }
 
-  async updateSection(
+  updateSection(
     sectionGid: string,
-    data: any,
+    data: Payload,
     opts: WrapperOpts = {},
-  ): Promise<Asana.SectionBase> {
-    const options: { body?: { data: any }; opt_fields?: string } = {
-      body: { data },
-    };
-    if (opts.opt_fields) options.opt_fields = opts.opt_fields;
-    return this.limited(async () => {
-      const response = await this.sections.updateSection(sectionGid, options);
-      return response.data;
+  ): Promise<AsanaObject> {
+    return this.send("PUT", `/sections/${sectionGid}`, data, {
+      opt_fields: opts.opt_fields,
     });
   }
 
-  async deleteSection(sectionGid: string): Promise<object> {
-    return this.limited(async () => {
-      const response = await this.sections.deleteSection(sectionGid);
-      return response.data;
-    });
+  deleteSection(sectionGid: string): Promise<AsanaObject> {
+    return this.remove(`/sections/${sectionGid}`);
   }
 
-  async moveSection(projectGid: string, data: any): Promise<object> {
-    return this.limited(async () => {
-      const response = await this.sections.insertSectionForProject(projectGid, {
-        body: { data },
-      });
-      return response.data;
-    });
+  moveSection(projectGid: string, data: Payload): Promise<AsanaObject> {
+    return this.send("POST", `/projects/${projectGid}/sections/insert`, data);
   }
 
-  async addTaskToSection(sectionGid: string, data: any): Promise<object> {
-    return this.limited(async () => {
-      const response = await this.sections.addTaskForSection(sectionGid, {
-        body: { data },
-      });
-      return response.data;
-    });
+  addTaskToSection(sectionGid: string, data: Payload): Promise<AsanaObject> {
+    return this.send("POST", `/sections/${sectionGid}/addTask`, data);
   }
 
-  async createProject(
-    data: any,
-    opts: WrapperOpts = {},
-  ): Promise<Asana.ProjectBase> {
-    const options = opts.opt_fields ? opts : {};
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.projects.createProject(body, options);
-      return response.data;
-    });
-  }
-
-  async createTaskStory(
-    taskId: string,
-    text: string | null = null,
-    opts: WrapperOpts = {},
-    html_text: string | null = null,
-  ): Promise<Asana.StoryBase> {
-    const options = opts.opt_fields ? opts : {};
-    const data: any = {};
-
-    if (text) {
-      data.text = text;
-    } else if (html_text) {
-      data.html_text = html_text;
-    } else {
-      throw new Error("Either text or html_text must be provided");
-    }
-
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.stories.createStoryForTask(
-        body,
-        taskId,
-        options,
-      );
-      return response.data;
-    });
-  }
-
-  async addTaskDependencies(
-    taskId: string,
-    dependencies: string[],
-  ): Promise<object> {
-    const body = {
-      data: {
-        dependencies: dependencies,
-      },
-    };
-    return this.limited(async () => {
-      const response = await this.tasks.addDependenciesForTask(body, taskId);
-      return response.data;
-    });
-  }
-
-  async addTaskDependents(
-    taskId: string,
-    dependents: string[],
-  ): Promise<object> {
-    const body = {
-      data: {
-        dependents: dependents,
-      },
-    };
-    return this.limited(async () => {
-      const response = await this.tasks.addDependentsForTask(body, taskId);
-      return response.data;
-    });
-  }
-
-  async createSubtask(
-    parentTaskId: string,
-    data: any,
-    opts: WrapperOpts = {},
-  ): Promise<Asana.TaskBase> {
-    const taskData = {
-      data: {
-        ...data,
-      },
-    };
-    return this.limited(async () => {
-      const response = await this.tasks.createSubtaskForTask(
-        taskData,
-        parentTaskId,
-        opts,
-      );
-      return response.data;
-    });
-  }
-
-  async setParentForTask(
-    data: any,
-    taskId: string,
-    opts: WrapperOpts = {},
-  ): Promise<Asana.TaskBase> {
-    return this.limited(async () => {
-      const response = await this.tasks.setParentForTask(
-        { data },
-        taskId,
-        opts,
-      );
-      return response.data;
-    });
-  }
-
-  async getProjectStatus(
+  getProjectStatus(
     statusId: string,
     opts: WrapperOpts = {},
-  ): Promise<Asana.ProjectStatusBase> {
-    return this.limited(async () => {
-      const response = await this.projectStatuses.getProjectStatus(
-        statusId,
-        opts,
-      );
-      return response.data;
-    });
+  ): Promise<AsanaObject> {
+    return this.get(`/project_statuses/${statusId}`, opts);
   }
 
-  async getProjectStatusesForProject(
+  getProjectStatusesForProject(
     projectId: string,
     opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.ProjectStatusBase>> {
-    return this.limited(async () => {
-      const response = await this.projectStatuses.getProjectStatusesForProject(
-        projectId,
-        opts,
-      );
-      return { data: response.data, next_page: response.next_page ?? null };
-    });
+  ): Promise<Paginated> {
+    return this.list(`/projects/${projectId}/project_statuses`, opts);
   }
 
-  async createProjectStatus(
-    projectId: string,
-    data: any,
-  ): Promise<Asana.ProjectStatusBase> {
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.projectStatuses.createProjectStatusForProject(
-        body,
-        projectId,
-      );
-      return response.data;
-    });
+  createProjectStatus(projectId: string, data: Payload): Promise<AsanaObject> {
+    return this.send("POST", `/projects/${projectId}/project_statuses`, data);
   }
 
-  async deleteProjectStatus(statusId: string): Promise<object> {
-    return this.limited(async () => {
-      const response = await this.projectStatuses.deleteProjectStatus(statusId);
-      return response.data;
-    });
+  deleteProjectStatus(statusId: string): Promise<AsanaObject> {
+    return this.remove(`/project_statuses/${statusId}`);
   }
 
-  async getMultipleTasksByGid(
-    taskIds: string[],
-    opts: WrapperOpts = {},
-  ): Promise<Asana.TaskBase[]> {
-    if (taskIds.length > 25) {
-      throw new Error("Maximum of 25 task IDs allowed");
-    }
+  // ---------------------------------------------------------------------------
+  // Tags
+  // ---------------------------------------------------------------------------
 
-    // Each getTask is already rate-limited, so this must NOT take a slot of its
-    // own. Fan-out is additionally bounded here so a 25-id batch cannot flood
-    // the limiter's wait queue ahead of other callers.
-    return mapWithConcurrency(taskIds, maxConcurrency, (taskId) =>
-      this.getTask(taskId, opts),
-    );
-  }
-
-  async getTasksForTag(
-    tag_gid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.TaskBase>> {
-    return this.limited(async () => {
-      const response = await this.tasks.getTasksForTag(tag_gid, opts);
-      return { data: response.data, next_page: response.next_page ?? null };
-    });
-  }
-
-  async getTagsForWorkspace(
-    workspace_gid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.TagBase>> {
-    return this.limited(async () => {
-      const response = await this.tags.getTagsForWorkspace(workspace_gid, opts);
-      return { data: response.data, next_page: response.next_page ?? null };
-    });
-  }
-
-  async getTag(
-    tag_gid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Asana.TagBase> {
-    return this.limited(async () => {
-      const response = await this.tags.getTag(tag_gid, opts);
-      return response.data;
-    });
-  }
-
-  async getTagsForTask(
-    task_gid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.TagBase>> {
-    return this.limited(async () => {
-      const response = await this.tags.getTagsForTask(task_gid, opts);
-      return { data: response.data, next_page: response.next_page ?? null };
-    });
-  }
-
-  async updateTag(
-    tag_gid: string,
-    data: any,
-    opts: WrapperOpts = {},
-  ): Promise<Asana.TagBase> {
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.tags.updateTag(body, tag_gid, opts);
-      return response.data;
-    });
-  }
-
-  async deleteTag(tag_gid: string): Promise<object> {
-    return this.limited(async () => {
-      const response = await this.tags.deleteTag(tag_gid);
-      return response.data;
-    });
-  }
-
-  async createTagForWorkspace(
-    workspace_gid: string,
-    data: any,
-    opts: WrapperOpts = {},
-  ): Promise<Asana.TagBase> {
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.tags.createTagForWorkspace(
-        body,
-        workspace_gid,
-        opts,
-      );
-      return response.data;
-    });
-  }
-
-  async addTagToTask(task_gid: string, tag_gid: string): Promise<object> {
-    const body = {
-      data: {
-        tag: tag_gid,
-      },
-    };
-    return this.limited(async () => {
-      const response = await this.tasks.addTagForTask(body, task_gid);
-      return response.data;
-    });
-  }
-
-  async removeTagFromTask(task_gid: string, tag_gid: string): Promise<object> {
-    const body = {
-      data: {
-        tag: tag_gid,
-      },
-    };
-    return this.limited(async () => {
-      const response = await this.tasks.removeTagForTask(body, task_gid);
-      return response.data;
-    });
-  }
-
-  async addProjectToTask(
-    taskId: string,
-    projectId: string,
-    data: any = {},
-  ): Promise<object> {
-    const body: any = {
-      data: {
-        project: projectId,
-      },
-    };
-
-    // Add optional positioning parameters if provided
-    if (data.section) {
-      body.data.section = data.section;
-    }
-    if (data.insert_after) {
-      body.data.insert_after = data.insert_after;
-    }
-    if (data.insert_before) {
-      body.data.insert_before = data.insert_before;
-    }
-
-    return this.limited(async () => {
-      const response = await this.tasks.addProjectForTask(body, taskId);
-      return response.data;
-    });
-  }
-
-  async removeProjectFromTask(
-    taskId: string,
-    projectId: string,
-  ): Promise<object> {
-    const body = {
-      data: {
-        project: projectId,
-      },
-    };
-    return this.limited(async () => {
-      const response = await this.tasks.removeProjectForTask(body, taskId);
-      return response.data;
-    });
-  }
-
-  async deleteTask(taskId: string): Promise<object> {
-    return this.limited(async () => {
-      const response = await this.tasks.deleteTask(taskId);
-      return response.data;
-    });
-  }
-
-  async getSubtasksForTask(
-    taskGid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.TaskBase>> {
-    return this.limited(async () => {
-      const response = await this.tasks.getSubtasksForTask(taskGid, opts);
-      return { data: response.data, next_page: response.next_page ?? null };
-    });
-  }
-
-  async getTasksForProject(
-    projectGid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.TaskBase>> {
-    return this.limited(async () => {
-      const response = await this.tasks.getTasksForProject(projectGid, opts);
-      return { data: response.data, next_page: response.next_page ?? null };
-    });
-  }
-
-  async getTasksForSection(
-    sectionGid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.TaskBase>> {
-    return this.limited(async () => {
-      const response = await this.tasks.getTasksForSection(sectionGid, opts);
-      return { data: response.data, next_page: response.next_page ?? null };
-    });
-  }
-
-  async updateProject(
-    projectGid: string,
-    data: any,
-    opts: WrapperOpts = {},
-  ): Promise<Asana.ProjectBase> {
-    const options = opts.opt_fields ? opts : {};
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.projects.updateProject(
-        body,
-        projectGid,
-        options,
-      );
-      return response.data;
-    });
-  }
-
-  async deleteProject(projectGid: string): Promise<object> {
-    return this.limited(async () => {
-      const response = await this.projects.deleteProject(projectGid);
-      return response.data;
-    });
-  }
-
-  async getPortfolio(
-    portfolioGid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Asana.PortfolioBase> {
-    return this.limited(async () => {
-      const response = await this.portfolios.getPortfolio(portfolioGid, opts);
-      return response.data;
-    });
-  }
-
-  async getPortfolios(
+  getTagsForWorkspace(
     workspaceGid: string,
     opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.PortfolioBase>> {
-    return this.limited(async () => {
-      const response = await this.portfolios.getPortfolios(workspaceGid, opts);
-      return { data: response.data, next_page: response.next_page ?? null };
-    });
+  ): Promise<Paginated> {
+    return this.list(`/workspaces/${workspaceGid}/tags`, opts);
   }
 
-  async createPortfolio(
-    data: any,
+  getTag(tagGid: string, opts: WrapperOpts = {}): Promise<AsanaObject> {
+    return this.get(`/tags/${tagGid}`, opts);
+  }
+
+  getTagsForTask(taskGid: string, opts: WrapperOpts = {}): Promise<Paginated> {
+    return this.list(`/tasks/${taskGid}/tags`, opts);
+  }
+
+  createTagForWorkspace(
+    workspaceGid: string,
+    data: Payload,
     opts: WrapperOpts = {},
-  ): Promise<Asana.PortfolioBase> {
-    const options = opts.opt_fields ? opts : {};
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.portfolios.createPortfolio(body, options);
-      return response.data;
-    });
+  ): Promise<AsanaObject> {
+    return this.send("POST", `/workspaces/${workspaceGid}/tags`, data, opts);
   }
 
-  async updatePortfolio(
-    portfolioGid: string,
-    data: any,
+  updateTag(
+    tagGid: string,
+    data: Payload,
     opts: WrapperOpts = {},
-  ): Promise<Asana.PortfolioBase> {
-    const options = opts.opt_fields ? opts : {};
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.portfolios.updatePortfolio(
-        body,
-        portfolioGid,
-        options,
-      );
-      return response.data;
-    });
+  ): Promise<AsanaObject> {
+    return this.send("PUT", `/tags/${tagGid}`, data, opts);
   }
 
-  async deletePortfolio(portfolioGid: string): Promise<object> {
-    return this.limited(async () => {
-      const response = await this.portfolios.deletePortfolio(portfolioGid);
-      return response.data;
-    });
+  deleteTag(tagGid: string): Promise<AsanaObject> {
+    return this.remove(`/tags/${tagGid}`);
   }
 
-  async getPortfolioItems(
+  // ---------------------------------------------------------------------------
+  // Portfolios, goals, time periods
+  // ---------------------------------------------------------------------------
+
+  getPortfolio(
     portfolioGid: string,
     opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.ProjectBase>> {
-    return this.limited(async () => {
-      const response = await this.portfolios.getItemsForPortfolio(
-        portfolioGid,
-        opts,
-      );
-      return { data: response.data, next_page: response.next_page ?? null };
+  ): Promise<AsanaObject> {
+    return this.get(`/portfolios/${portfolioGid}`, opts);
+  }
+
+  getPortfolios(workspaceGid: string, opts: Query = {}): Promise<Paginated> {
+    return this.list("/portfolios", { ...opts, workspace: workspaceGid });
+  }
+
+  createPortfolio(data: Payload, opts: WrapperOpts = {}): Promise<AsanaObject> {
+    return this.send("POST", "/portfolios", data, {
+      opt_fields: opts.opt_fields,
     });
   }
 
-  async addPortfolioItem(portfolioGid: string, data: any): Promise<object> {
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.portfolios.addItemForPortfolio(
-        body,
-        portfolioGid,
-      );
-      return response.data;
+  updatePortfolio(
+    portfolioGid: string,
+    data: Payload,
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    return this.send("PUT", `/portfolios/${portfolioGid}`, data, {
+      opt_fields: opts.opt_fields,
     });
   }
 
-  async removePortfolioItem(portfolioGid: string, data: any): Promise<object> {
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.portfolios.removeItemForPortfolio(
-        body,
-        portfolioGid,
-      );
-      return response.data;
-    });
+  deletePortfolio(portfolioGid: string): Promise<AsanaObject> {
+    return this.remove(`/portfolios/${portfolioGid}`);
   }
 
-  async getGoal(
+  getPortfolioItems(
+    portfolioGid: string,
+    opts: WrapperOpts = {},
+  ): Promise<Paginated> {
+    return this.list(`/portfolios/${portfolioGid}/items`, opts);
+  }
+
+  addPortfolioItem(portfolioGid: string, data: Payload): Promise<AsanaObject> {
+    return this.send("POST", `/portfolios/${portfolioGid}/addItem`, data);
+  }
+
+  removePortfolioItem(
+    portfolioGid: string,
+    data: Payload,
+  ): Promise<AsanaObject> {
+    return this.send("POST", `/portfolios/${portfolioGid}/removeItem`, data);
+  }
+
+  getGoal(goalGid: string, opts: WrapperOpts = {}): Promise<AsanaObject> {
+    return this.get(`/goals/${goalGid}`, opts);
+  }
+
+  getGoals(workspaceGid: string, opts: Query = {}): Promise<Paginated> {
+    return this.list("/goals", { workspace: workspaceGid, ...opts });
+  }
+
+  createGoal(data: Payload, opts: WrapperOpts = {}): Promise<AsanaObject> {
+    return this.send("POST", "/goals", data, { opt_fields: opts.opt_fields });
+  }
+
+  updateGoal(
     goalGid: string,
+    data: Payload,
     opts: WrapperOpts = {},
-  ): Promise<Asana.GoalBase> {
-    return this.limited(async () => {
-      const response = await this.goals.getGoal(goalGid, opts);
-      return response.data;
+  ): Promise<AsanaObject> {
+    return this.send("PUT", `/goals/${goalGid}`, data, {
+      opt_fields: opts.opt_fields,
     });
   }
 
-  async getGoals(
-    workspaceGid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.GoalBase>> {
-    return this.limited(async () => {
-      const response = await this.goals.getGoals({
-        workspace: workspaceGid,
-        ...opts,
-      });
-      return { data: response.data, next_page: response.next_page ?? null };
-    });
+  deleteGoal(goalGid: string): Promise<AsanaObject> {
+    return this.remove(`/goals/${goalGid}`);
   }
 
-  async createGoal(data: any, opts: WrapperOpts = {}): Promise<Asana.GoalBase> {
-    const options = opts.opt_fields ? opts : {};
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.goals.createGoal(body, options);
-      return response.data;
-    });
+  getTimePeriods(workspaceGid: string, opts: Query = {}): Promise<Paginated> {
+    return this.list("/time_periods", { ...opts, workspace: workspaceGid });
   }
 
-  async updateGoal(
-    goalGid: string,
-    data: any,
-    opts: WrapperOpts = {},
-  ): Promise<Asana.GoalBase> {
-    const options = opts.opt_fields ? opts : {};
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.goals.updateGoal(body, goalGid, options);
-      return response.data;
-    });
-  }
-
-  async deleteGoal(goalGid: string): Promise<object> {
-    return this.limited(async () => {
-      const response = await this.goals.deleteGoal(goalGid);
-      return response.data;
-    });
-  }
-
-  async getTimePeriods(
-    workspaceGid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.TimePeriodBase>> {
-    return this.limited(async () => {
-      const response = await this.timePeriods.getTimePeriods(
-        workspaceGid,
-        opts,
-      );
-      return { data: response.data, next_page: response.next_page ?? null };
-    });
-  }
-
-  async getTimePeriod(
+  getTimePeriod(
     timePeriodGid: string,
     opts: WrapperOpts = {},
-  ): Promise<Asana.TimePeriodBase> {
-    return this.limited(async () => {
-      const response = await this.timePeriods.getTimePeriod(
-        timePeriodGid,
-        opts,
-      );
-      return response.data;
-    });
+  ): Promise<AsanaObject> {
+    return this.get(`/time_periods/${timePeriodGid}`, opts);
   }
 
-  async getTimeTrackingEntriesForTask(
+  // ---------------------------------------------------------------------------
+  // Time tracking
+  // ---------------------------------------------------------------------------
+
+  getTimeTrackingEntriesForTask(
     taskGid: string,
     opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.TimeTrackingEntryBase>> {
-    return this.limited(async () => {
-      const response =
-        await this.timeTrackingEntries.getTimeTrackingEntriesForTask(
-          taskGid,
-          opts,
-        );
-      return { data: response.data, next_page: response.next_page ?? null };
-    });
+  ): Promise<Paginated> {
+    return this.list(`/tasks/${taskGid}/time_tracking_entries`, opts);
   }
 
-  async createTimeTrackingEntry(
+  createTimeTrackingEntry(
     taskGid: string,
-    data: any,
+    data: Payload,
     opts: WrapperOpts = {},
-  ): Promise<Asana.TimeTrackingEntryBase> {
-    const options = opts.opt_fields ? opts : {};
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.timeTrackingEntries.createTimeTrackingEntry(
-        body,
-        taskGid,
-        options,
-      );
-      return response.data;
+  ): Promise<AsanaObject> {
+    return this.send("POST", `/tasks/${taskGid}/time_tracking_entries`, data, {
+      opt_fields: opts.opt_fields,
     });
   }
 
-  async getTimeTrackingEntry(
-    timeTrackingEntryGid: string,
+  getTimeTrackingEntry(
+    entryGid: string,
     opts: WrapperOpts = {},
-  ): Promise<Asana.TimeTrackingEntryBase> {
-    return this.limited(async () => {
-      const response = await this.timeTrackingEntries.getTimeTrackingEntry(
-        timeTrackingEntryGid,
-        opts,
-      );
-      return response.data;
+  ): Promise<AsanaObject> {
+    return this.get(`/time_tracking_entries/${entryGid}`, opts);
+  }
+
+  updateTimeTrackingEntry(
+    entryGid: string,
+    data: Payload,
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    return this.send("PUT", `/time_tracking_entries/${entryGid}`, data, {
+      opt_fields: opts.opt_fields,
     });
   }
 
-  async updateTimeTrackingEntry(
-    timeTrackingEntryGid: string,
-    data: any,
-    opts: WrapperOpts = {},
-  ): Promise<Asana.TimeTrackingEntryBase> {
-    const options = opts.opt_fields ? opts : {};
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.timeTrackingEntries.updateTimeTrackingEntry(
-        body,
-        timeTrackingEntryGid,
-        options,
-      );
-      return response.data;
-    });
+  deleteTimeTrackingEntry(entryGid: string): Promise<AsanaObject> {
+    return this.remove(`/time_tracking_entries/${entryGid}`);
   }
 
-  async deleteTimeTrackingEntry(timeTrackingEntryGid: string): Promise<object> {
-    return this.limited(async () => {
-      const response =
-        await this.timeTrackingEntries.deleteTimeTrackingEntry(
-          timeTrackingEntryGid,
-        );
-      return response.data;
-    });
-  }
+  // ---------------------------------------------------------------------------
+  // Attachments
+  // ---------------------------------------------------------------------------
 
-  async getUser(
-    userGid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Asana.UserBase> {
-    return this.limited(async () => {
-      const response = await this.users.getUser(userGid, opts);
-      return response.data;
-    });
-  }
-
-  async getUsersForWorkspace(
-    workspaceGid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.UserBase>> {
-    return this.cached(
-      cacheKey("getUsersForWorkspace", [workspaceGid, opts]),
-      TTL.REFERENCE,
-      () =>
-        this.limited(async () => {
-          const response = await this.users.getUsersForWorkspace(
-            workspaceGid,
-            opts,
-          );
-          return {
-            data: response.data,
-            next_page: response.next_page ?? null,
-          };
-        }),
-    );
-  }
-
-  async getTeam(
-    teamGid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Asana.TeamBase> {
-    return this.limited(async () => {
-      const response = await this.teams.getTeam(teamGid, opts);
-      return response.data;
-    });
-  }
-
-  async getTeamsForWorkspace(
-    workspaceGid: string,
-    opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.TeamBase>> {
-    return this.cached(
-      cacheKey("getTeamsForWorkspace", [workspaceGid, opts]),
-      TTL.REFERENCE,
-      () =>
-        this.limited(async () => {
-          const response = await this.teams.getTeamsForWorkspace(
-            workspaceGid,
-            opts,
-          );
-          return {
-            data: response.data,
-            next_page: response.next_page ?? null,
-          };
-        }),
-    );
-  }
-
-  async getAttachmentsForObject(
+  getAttachmentsForObject(
     parentGid: string,
     opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.AttachmentBase>> {
-    return this.limited(async () => {
-      const response = await this.attachments.getAttachmentsForObject(
-        parentGid,
-        opts,
-      );
-      return { data: response.data, next_page: response.next_page ?? null };
-    });
+  ): Promise<Paginated> {
+    return this.list("/attachments", { ...opts, parent: parentGid });
   }
 
-  async getAttachment(
+  getAttachment(
     attachmentGid: string,
     opts: WrapperOpts = {},
-  ): Promise<Asana.AttachmentBase> {
-    return this.limited(async () => {
-      const response = await this.attachments.getAttachment(
-        attachmentGid,
-        opts,
-      );
-      return response.data;
-    });
+  ): Promise<AsanaObject> {
+    return this.get(`/attachments/${attachmentGid}`, opts);
   }
 
-  async deleteAttachment(attachmentGid: string): Promise<object> {
-    return this.limited(async () => {
-      const response = await this.attachments.deleteAttachment(attachmentGid);
-      return response.data;
-    });
+  deleteAttachment(attachmentGid: string): Promise<AsanaObject> {
+    return this.remove(`/attachments/${attachmentGid}`);
   }
 
   async createAttachmentForObject(
     parentGid: string,
     data: { resource_subtype: string; url?: string; name?: string },
     opts: WrapperOpts = {},
-  ): Promise<Asana.AttachmentBase> {
-    return this.limited(async () => {
-      const response = await this.attachments.createAttachmentForObject({
-        parent: parentGid,
-        ...data,
-        ...opts,
-      });
-      return response.data;
+  ): Promise<AsanaObject> {
+    // The attachments endpoint only accepts multipart, even for URL attachments.
+    const form = new FormData();
+    form.set("parent", parentGid);
+    for (const [key, value] of Object.entries(data)) {
+      if (value !== undefined) form.set(key, value);
+    }
+    const envelope = await this.request("POST", "/attachments", {
+      form,
+      query: { opt_fields: opts.opt_fields },
+    });
+    return envelope.data;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Relationships, followers, members
+  // ---------------------------------------------------------------------------
+
+  getTaskDependencies(
+    taskGid: string,
+    opts: WrapperOpts = {},
+  ): Promise<Paginated> {
+    return this.list(`/tasks/${taskGid}/dependencies`, opts);
+  }
+
+  getTaskDependents(
+    taskGid: string,
+    opts: WrapperOpts = {},
+  ): Promise<Paginated> {
+    return this.list(`/tasks/${taskGid}/dependents`, opts);
+  }
+
+  removeTaskDependencies(
+    taskGid: string,
+    dependencies: string[],
+  ): Promise<AsanaObject> {
+    return this.send("POST", `/tasks/${taskGid}/removeDependencies`, {
+      dependencies,
     });
   }
 
-  async getCustomFieldsForWorkspace(
+  removeTaskDependents(
+    taskGid: string,
+    dependents: string[],
+  ): Promise<AsanaObject> {
+    return this.send("POST", `/tasks/${taskGid}/removeDependents`, {
+      dependents,
+    });
+  }
+
+  getProjectsForTask(
+    taskGid: string,
+    opts: WrapperOpts = {},
+  ): Promise<Paginated> {
+    return this.list(`/tasks/${taskGid}/projects`, opts);
+  }
+
+  /**
+   * Add or remove followers on a task, project or goal. Users may be GIDs,
+   * emails or `"me"`.
+   */
+  changeFollowers(
+    resource: "tasks" | "projects" | "goals",
+    gid: string,
+    action: "add" | "remove",
+    followers: string[],
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    const verb = action === "add" ? "addFollowers" : "removeFollowers";
+    // Asana's own inconsistency: projects take a comma-separated string,
+    // tasks and goals take an array.
+    const value = resource === "projects" ? followers.join(",") : followers;
+    return this.send(
+      "POST",
+      `/${resource}/${gid}/${verb}`,
+      { followers: value },
+      {
+        opt_fields: opts.opt_fields,
+      },
+    );
+  }
+
+  /** Add or remove members of a project. Users may be GIDs, emails or `"me"`. */
+  changeProjectMembers(
+    projectGid: string,
+    action: "add" | "remove",
+    members: string[],
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    const verb = action === "add" ? "addMembers" : "removeMembers";
+    return this.send(
+      "POST",
+      `/projects/${projectGid}/${verb}`,
+      { members: members.join(",") },
+      {
+        opt_fields: opts.opt_fields,
+      },
+    );
+  }
+
+  getProjectMemberships(
+    projectGid: string,
+    opts: Query = {},
+  ): Promise<Paginated> {
+    return this.list(`/projects/${projectGid}/project_memberships`, opts);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Duplication and templates (asynchronous: these return a job)
+  // ---------------------------------------------------------------------------
+
+  duplicateTask(taskGid: string, data: Payload): Promise<AsanaObject> {
+    return this.send("POST", `/tasks/${taskGid}/duplicate`, data);
+  }
+
+  duplicateProject(projectGid: string, data: Payload): Promise<AsanaObject> {
+    return this.send("POST", `/projects/${projectGid}/duplicate`, data);
+  }
+
+  getJob(jobGid: string, opts: WrapperOpts = {}): Promise<AsanaObject> {
+    return this.get(`/jobs/${jobGid}`, opts);
+  }
+
+  getProjectTemplates(opts: Query = {}): Promise<Paginated> {
+    return this.list("/project_templates", opts);
+  }
+
+  instantiateProjectTemplate(
+    templateGid: string,
+    data: Payload,
+  ): Promise<AsanaObject> {
+    return this.send(
+      "POST",
+      `/project_templates/${templateGid}/instantiateProject`,
+      data,
+    );
+  }
+
+  getTaskTemplates(opts: Query = {}): Promise<Paginated> {
+    return this.list("/task_templates", opts);
+  }
+
+  instantiateTaskTemplate(
+    templateGid: string,
+    data: Payload,
+  ): Promise<AsanaObject> {
+    return this.send(
+      "POST",
+      `/task_templates/${templateGid}/instantiateTask`,
+      data,
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Status updates (projects, portfolios, goals)
+  // ---------------------------------------------------------------------------
+
+  getStatusUpdates(parentGid: string, opts: Query = {}): Promise<Paginated> {
+    return this.list("/status_updates", { ...opts, parent: parentGid });
+  }
+
+  getStatusUpdate(
+    statusGid: string,
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    return this.get(`/status_updates/${statusGid}`, opts);
+  }
+
+  createStatusUpdate(
+    data: Payload,
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    return this.send("POST", "/status_updates", data, {
+      opt_fields: opts.opt_fields,
+    });
+  }
+
+  deleteStatusUpdate(statusGid: string): Promise<AsanaObject> {
+    return this.remove(`/status_updates/${statusGid}`);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Stories (edit/delete) and lookups
+  // ---------------------------------------------------------------------------
+
+  updateStory(
+    storyGid: string,
+    data: Payload,
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    return this.send("PUT", `/stories/${storyGid}`, data, {
+      opt_fields: opts.opt_fields,
+    });
+  }
+
+  deleteStory(storyGid: string): Promise<AsanaObject> {
+    return this.remove(`/stories/${storyGid}`);
+  }
+
+  getTaskByCustomId(
+    workspaceGid: string,
+    customId: string,
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    return this.get(
+      `/workspaces/${workspaceGid}/tasks/custom_id/${encodeURIComponent(customId)}`,
+      opts,
+    );
+  }
+
+  /** The user's "My Tasks" list. `user` may be a GID, email or `"me"`. */
+  getUserTaskList(
+    user: string,
     workspaceGid: string,
     opts: WrapperOpts = {},
-  ): Promise<Paginated<Asana.CustomFieldBase>> {
+  ): Promise<AsanaObject> {
     return this.cached(
-      cacheKey("getCustomFieldsForWorkspace", [workspaceGid, opts]),
+      cacheKey("getUserTaskList", [user, workspaceGid, opts.opt_fields]),
       TTL.REFERENCE,
       () =>
-        this.limited(async () => {
-          const response = await this.customFields.getCustomFieldsForWorkspace(
-            workspaceGid,
-            opts,
-          );
-          return {
-            data: response.data,
-            next_page: response.next_page ?? null,
-          };
+        this.get(`/users/${encodeURIComponent(user)}/user_task_list`, {
+          workspace: workspaceGid,
+          opt_fields: opts.opt_fields,
         }),
     );
   }
 
-  async getCustomField(
+  getTasksForUserTaskList(
+    listGid: string,
+    opts: Query = {},
+  ): Promise<Paginated> {
+    return this.list(`/user_task_lists/${listGid}/tasks`, opts);
+  }
+
+  getProjectsForTeam(teamGid: string, opts: Query = {}): Promise<Paginated> {
+    return this.list(`/teams/${teamGid}/projects`, opts);
+  }
+
+  getUsersForTeam(teamGid: string, opts: Query = {}): Promise<Paginated> {
+    return this.list(`/teams/${teamGid}/users`, opts);
+  }
+
+  getTimeTrackingCategories(
+    workspaceGid: string,
+    opts: Query = {},
+  ): Promise<Paginated> {
+    return this.list("/time_tracking_categories", {
+      ...opts,
+      workspace: workspaceGid,
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Goal structure and metrics
+  // ---------------------------------------------------------------------------
+
+  getGoalRelationships(
+    supportedGoalGid: string,
+    opts: Query = {},
+  ): Promise<Paginated> {
+    return this.list("/goal_relationships", {
+      ...opts,
+      supported_goal: supportedGoalGid,
+    });
+  }
+
+  getParentGoals(goalGid: string, opts: WrapperOpts = {}): Promise<Paginated> {
+    return this.list(`/goals/${goalGid}/parentGoals`, opts);
+  }
+
+  addSupportingRelationship(
+    goalGid: string,
+    data: Payload,
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    return this.send(
+      "POST",
+      `/goals/${goalGid}/addSupportingRelationship`,
+      data,
+      {
+        opt_fields: opts.opt_fields,
+      },
+    );
+  }
+
+  removeSupportingRelationship(
+    goalGid: string,
+    supportingResource: string,
+  ): Promise<AsanaObject> {
+    return this.send("POST", `/goals/${goalGid}/removeSupportingRelationship`, {
+      supporting_resource: supportingResource,
+    });
+  }
+
+  setGoalMetric(
+    goalGid: string,
+    data: Payload,
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    return this.send("POST", `/goals/${goalGid}/setMetric`, data, {
+      opt_fields: opts.opt_fields,
+    });
+  }
+
+  setGoalMetricCurrentValue(
+    goalGid: string,
+    value: number,
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    return this.send(
+      "POST",
+      `/goals/${goalGid}/setMetricCurrentValue`,
+      { current_number_value: value },
+      { opt_fields: opts.opt_fields },
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Project search (premium full-text search with filters)
+  // ---------------------------------------------------------------------------
+
+  searchProjectsAdvanced(
+    workspaceGid: string,
+    query: Query,
+  ): Promise<Paginated> {
+    return this.list(`/workspaces/${workspaceGid}/projects/search`, query);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Custom fields
+  // ---------------------------------------------------------------------------
+
+  getCustomFieldsForWorkspace(
+    workspaceGid: string,
+    opts: WrapperOpts = {},
+  ): Promise<Paginated> {
+    return this.cached(
+      cacheKey("getCustomFieldsForWorkspace", [workspaceGid, opts]),
+      TTL.REFERENCE,
+      () => this.list(`/workspaces/${workspaceGid}/custom_fields`, opts),
+    );
+  }
+
+  getCustomField(
     customFieldGid: string,
     opts: WrapperOpts = {},
-  ): Promise<Asana.CustomFieldBase> {
-    return this.limited(async () => {
-      const response = await this.customFields.getCustomField(
-        customFieldGid,
-        opts,
-      );
-      return response.data;
-    });
+  ): Promise<AsanaObject> {
+    return this.get(`/custom_fields/${customFieldGid}`, opts);
   }
 
-  async createCustomField(
-    data: any,
+  createCustomField(
+    data: Payload,
     opts: WrapperOpts = {},
-  ): Promise<Asana.CustomFieldBase> {
-    const body = { data };
-    return this.limited(async () => {
-      const response = await this.customFields.createCustomField(body, opts);
-      return response.data;
-    });
+  ): Promise<AsanaObject> {
+    return this.send("POST", "/custom_fields", data, opts);
   }
 
-  async updateCustomField(
+  updateCustomField(
     customFieldGid: string,
-    data: any,
+    data: Payload,
     opts: WrapperOpts = {},
-  ): Promise<Asana.CustomFieldBase> {
-    const options: { body?: { data: any }; opt_fields?: string } = {
-      body: { data },
-    };
-    if (opts.opt_fields) options.opt_fields = opts.opt_fields;
-    return this.limited(async () => {
-      const response = await this.customFields.updateCustomField(
-        customFieldGid,
-        options,
-      );
-      return response.data;
+  ): Promise<AsanaObject> {
+    return this.send("PUT", `/custom_fields/${customFieldGid}`, data, {
+      opt_fields: opts.opt_fields,
     });
   }
 
-  async deleteCustomField(customFieldGid: string): Promise<object> {
-    return this.limited(async () => {
-      const response =
-        await this.customFields.deleteCustomField(customFieldGid);
-      return response.data;
-    });
+  deleteCustomField(customFieldGid: string): Promise<AsanaObject> {
+    return this.remove(`/custom_fields/${customFieldGid}`);
   }
 
-  async createEnumOption(
+  createEnumOption(
     customFieldGid: string,
-    data: any,
+    data: Payload,
     opts: WrapperOpts = {},
-  ): Promise<Asana.EnumOption> {
-    const options: { body?: { data: any }; opt_fields?: string } = {
-      body: { data },
-    };
-    if (opts.opt_fields) options.opt_fields = opts.opt_fields;
-    return this.limited(async () => {
-      const response = await this.customFields.createEnumOptionForCustomField(
-        customFieldGid,
-        options,
-      );
-      return response.data;
-    });
+  ): Promise<AsanaObject> {
+    return this.send(
+      "POST",
+      `/custom_fields/${customFieldGid}/enum_options`,
+      data,
+      {
+        opt_fields: opts.opt_fields,
+      },
+    );
   }
 
-  async updateEnumOption(
+  updateEnumOption(
     enumOptionGid: string,
-    data: any,
+    data: Payload,
     opts: WrapperOpts = {},
-  ): Promise<Asana.EnumOption> {
-    const options: { body?: { data: any }; opt_fields?: string } = {
-      body: { data },
-    };
-    if (opts.opt_fields) options.opt_fields = opts.opt_fields;
-    return this.limited(async () => {
-      const response = await this.customFields.updateEnumOption(
-        enumOptionGid,
-        options,
-      );
-      return response.data;
-    });
-  }
-
-  async typeaheadForWorkspace(
-    workspace: string,
-    resourceType: string,
-    opts: { query?: string; count?: number; opt_fields?: string } = {},
-  ): Promise<Asana.AsanaNamedResource[]> {
-    return this.limited(async () => {
-      const response = await this.typeahead.typeaheadForWorkspace(
-        workspace,
-        resourceType,
-        opts,
-      );
-      return response.data;
+  ): Promise<AsanaObject> {
+    return this.send("PUT", `/enum_options/${enumOptionGid}`, data, {
+      opt_fields: opts.opt_fields,
     });
   }
 }

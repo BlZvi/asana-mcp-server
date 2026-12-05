@@ -29,20 +29,6 @@ export type EventKind =
   | "rename"
   | "other";
 
-/** Every EventKind, in a stable order. Used to seed summary records. */
-export const EVENT_KINDS: EventKind[] = [
-  "assignment",
-  "section",
-  "reschedule",
-  "completion",
-  "field",
-  "comment",
-  "dependency",
-  "project",
-  "rename",
-  "other",
-];
-
 export type TaskEvent = {
   gid: string;
   /** ISO timestamp (story.created_at). */
@@ -237,21 +223,6 @@ export function parseStories(stories: any[]): TaskEvent[] {
   });
 
   return parsed.map((p) => p.event);
-}
-
-/** Count events per kind. Every EventKind is present, defaulting to 0. */
-export function summarizeEvents(
-  events: TaskEvent[],
-): Record<EventKind, number> {
-  const summary = {} as Record<EventKind, number>;
-  for (const kind of EVENT_KINDS) summary[kind] = 0;
-  if (!Array.isArray(events)) return summary;
-  for (const event of events) {
-    const kind = event?.kind;
-    if (kind && kind in summary) summary[kind] += 1;
-    else summary.other += 1;
-  }
-  return summary;
 }
 
 /**

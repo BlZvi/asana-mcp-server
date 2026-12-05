@@ -62,7 +62,7 @@ export const projectTools: ToolEntry[] = [
         .string()
         .optional()
         .describe(
-          "Comma-separated extra fields to include. Useful values: `team.name,workspace.name,current_status,members`. Default fields: gid, name, archived, color, created_at, modified_at, default_view, due_on, start_on, notes, privacy_setting, public, team.gid, workspace.gid.",
+          "Comma-separated extra fields to include. Useful values: `team.name,workspace.name,current_status_update.status_type,members`. Default fields: gid, name, archived, color, created_at, modified_at, default_view, due_on, start_on, notes, privacy_setting, public, team.gid, workspace.gid.",
         ),
     },
     handler: async (client, { project_id, ...opts }) =>

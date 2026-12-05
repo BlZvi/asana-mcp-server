@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { AsanaClientWrapper } from "../asana-client-wrapper.js";
 import {
   asanaTimezone,
+  maxConcurrency,
   maxRequestsPerPrompt,
   resolveWorkspace,
 } from "../config.js";
@@ -21,7 +22,7 @@ import type { ToolEntry } from "./types.js";
 
 /** Scanning stories is one request per task; this bounds the blast radius. */
 export const COMMENT_SCAN_CAP = 60;
-const COMMENT_SCAN_CONCURRENCY = 4;
+const COMMENT_SCAN_CONCURRENCY = maxConcurrency;
 
 const COMPLETED_OPT_FIELDS =
   "name,permalink_url,completed_at,completed,projects.name,projects.gid,custom_fields.name,custom_fields.gid,custom_fields.type,custom_fields.number_value,custom_fields.display_value";
@@ -173,61 +174,68 @@ export async function computeUserActivity(
 
   const projectsAny = projectFilter?.trim() || undefined;
 
-  let completedTasks: any[] = [];
-  let completedCoverage: SearchCoverage | null = null;
-  if (include.has("completed")) {
-    const r = await client.searchTasksWindowed(
-      workspaceGid,
-      {
-        assignee_any: userGid,
-        completed: true,
-        ...(projectsAny ? { projects_any: projectsAny } : {}),
-        opt_fields: COMPLETED_OPT_FIELDS,
-      },
-      { field: "completed_on", from, to },
-    );
-    completedTasks = r.data;
-    completedCoverage = r.coverage;
-    budget.consume(r.coverage.requestsUsed);
-  }
+  const scope = projectsAny ? { projects_any: projectsAny } : {};
 
-  let createdTasks: any[] = [];
-  let createdCoverage: SearchCoverage | null = null;
-  if (include.has("created")) {
-    const r = await client.searchTasksWindowed(
-      workspaceGid,
-      {
-        created_by_any: userGid,
-        ...(projectsAny ? { projects_any: projectsAny } : {}),
-        opt_fields: CREATED_OPT_FIELDS,
-      },
-      { field: "created_on", from, to },
-    );
-    createdTasks = r.data;
-    createdCoverage = r.coverage;
-    budget.consume(r.coverage.requestsUsed);
-  }
+  // The three searches are independent, so they run concurrently; the shared
+  // limiter still bounds total in-flight requests.
+  const completedSearch = include.has("completed")
+    ? client.searchTasksWindowed(
+        workspaceGid,
+        {
+          assignee_any: userGid,
+          completed: true,
+          ...scope,
+          opt_fields: COMPLETED_OPT_FIELDS,
+        },
+        { field: "completed_on", from, to },
+      )
+    : null;
+
+  const createdSearch = include.has("created")
+    ? client.searchTasksWindowed(
+        workspaceGid,
+        { created_by_any: userGid, ...scope, opt_fields: CREATED_OPT_FIELDS },
+        { field: "created_on", from, to },
+      )
+    : null;
 
   // Current open workload is a point-in-time question, so a plain (capped)
   // search is the right call — no date window applies.
-  let openNow: { total: number; overdue: number } | null = null;
-  if (include.has("open_now") && budget.consume(1)) {
-    try {
-      const { data } = await client.searchTasks(workspaceGid, {
-        assignee_any: userGid,
-        completed: false,
-        ...(projectsAny ? { projects_any: projectsAny } : {}),
-        opt_fields: OPEN_OPT_FIELDS,
-      });
-      const today = todayISO(asanaTimezone);
-      openNow = {
-        total: data.length,
-        overdue: data.filter((t: any) => t?.due_on && t.due_on < today).length,
-      };
-    } catch {
-      openNow = null;
-    }
-  }
+  const openSearch =
+    include.has("open_now") && budget.consume(1)
+      ? client
+          .searchTasks(workspaceGid, {
+            assignee_any: userGid,
+            completed: false,
+            ...scope,
+            opt_fields: OPEN_OPT_FIELDS,
+          })
+          .then(({ data }) => {
+            const today = todayISO(asanaTimezone);
+            return {
+              total: data.length,
+              overdue: data.filter((t: any) => t?.due_on && t.due_on < today)
+                .length,
+            };
+          })
+          .catch(() => null)
+      : null;
+
+  const [completedResult, createdResult, openNow] = await Promise.all([
+    completedSearch,
+    createdSearch,
+    openSearch,
+  ]);
+
+  const completedTasks: any[] = completedResult?.data ?? [];
+  const completedCoverage: SearchCoverage | null =
+    completedResult?.coverage ?? null;
+  if (completedResult) budget.consume(completedResult.coverage.requestsUsed);
+
+  const createdTasks: any[] = createdResult?.data ?? [];
+  const createdCoverage: SearchCoverage | null =
+    createdResult?.coverage ?? null;
+  if (createdResult) budget.consume(createdResult.coverage.requestsUsed);
 
   // Comment scanning: Asana exposes no "stories by user" endpoint, so the only
   // route is one story fetch per candidate task. Hard-capped and opt-in.

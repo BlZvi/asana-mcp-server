@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "blzvi",
+  "description": "Claude Code plugins by Zvi Blitsman. Home of the Asana plugin: 121 Asana MCP tools plus workflow skills.",
+  "owner": {
+    "name": "Zvi Blitsman",
+    "url": "https://github.com/BLZvi"
+  },
+  "plugins": [
+    {
+      "name": "asana",
+      "source": "./",
+      "description": "Asana MCP server (121 tools, history and flow analytics, velocity, code-to-task linking) with skills for standups, note capture, sprint planning, project health, task deep-dives, code linking, weekly status and goal progress.",
+      "category": "productivity",
+      "tags": [
+        "asana",
+        "project-management",
+        "mcp",
+        "skills",
+        "sprint-planning",
+        "standup"
+      ]
+    }
+  ]
+}

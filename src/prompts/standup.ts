@@ -49,7 +49,7 @@ export const standupPrompt: PromptEntry = {
 
     const formatTask = (t: {
       name: string;
-      due_on?: string;
+      due_on?: string | null;
       projects?: { name?: string }[];
     }) => {
       const project =
@@ -61,7 +61,7 @@ export const standupPrompt: PromptEntry = {
     };
 
     const overdue = inProgress.filter(
-      (t: { due_on?: string }) => t.due_on && t.due_on < today,
+      (t: { due_on?: string | null }) => t.due_on && t.due_on < today,
     );
 
     const completedSection =
@@ -76,7 +76,7 @@ export const standupPrompt: PromptEntry = {
             .map(
               (t: {
                 name: string;
-                due_on?: string;
+                due_on?: string | null;
                 projects?: { name?: string }[];
               }) => {
                 const project =
@@ -105,7 +105,7 @@ export const standupPrompt: PromptEntry = {
       overdue.length > 0
         ? overdue
             .map(
-              (t: { name: string; due_on?: string }) =>
+              (t: { name: string; due_on?: string | null }) =>
                 `  - ${t.name} (was due ${t.due_on})`,
             )
             .join("\n")

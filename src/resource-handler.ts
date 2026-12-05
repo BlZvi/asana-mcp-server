@@ -45,70 +45,62 @@ async function readProjectResource(
   projectGid: string,
   uri: string,
 ): Promise<ReadResourceResult> {
-  const project = await client.getProject(projectGid, {
-    opt_fields:
-      "name,gid,resource_type,created_at,modified_at,archived,public,notes,color,default_view,due_date,due_on,start_on,workspace,team",
-  });
+  // Independent reads: issue together. getProjectCustomFieldSettings never
+  // throws (it degrades to []), so only sections need a local fallback.
+  const [project, sections, customFieldSettings] = await Promise.all([
+    client.getProject(projectGid, {
+      opt_fields:
+        "name,gid,resource_type,created_at,modified_at,archived,public,notes,color,default_view,due_date,due_on,start_on,workspace,team",
+    }),
+    client
+      .getProjectSections(projectGid, { opt_fields: "name,gid,created_at" })
+      .then(({ data }) => data)
+      .catch((sectionError) => {
+        logError(
+          `Error fetching sections for project ${projectGid}`,
+          sectionError,
+        );
+        return [];
+      }),
+    client.getProjectCustomFieldSettings(projectGid, {
+      opt_fields:
+        "custom_field.name,custom_field.gid,custom_field.resource_type,custom_field.type,custom_field.description,custom_field.enum_options,custom_field.enum_options.gid,custom_field.enum_options.name,custom_field.enum_options.enabled,custom_field.precision,custom_field.format",
+    }),
+  ]);
 
   if (!project) {
     throw new Error(`Project not found: ${projectGid}`);
   }
 
-  let sections: any[] = [];
-  try {
-    ({ data: sections } = await client.getProjectSections(projectGid, {
-      opt_fields: "name,gid,created_at",
-    }));
-  } catch (sectionError) {
-    logError(`Error fetching sections for project ${projectGid}`, sectionError);
-  }
-
-  let customFields: any[] = [];
-  try {
-    const customFieldSettings = await client.getProjectCustomFieldSettings(
-      projectGid,
-      {
-        opt_fields:
-          "custom_field.name,custom_field.gid,custom_field.resource_type,custom_field.type,custom_field.description,custom_field.enum_options,custom_field.enum_options.gid,custom_field.enum_options.name,custom_field.enum_options.enabled,custom_field.precision,custom_field.format",
-      },
-    );
-    if (customFieldSettings && Array.isArray(customFieldSettings)) {
-      customFields = customFieldSettings
-        .filter((setting: any) => setting?.custom_field)
-        .map((setting: any) => {
-          const field = setting.custom_field;
-          const fieldData: any = {
-            gid: field.gid ?? null,
-            name: field.name ?? null,
-            type: field.resource_type ?? null,
-            field_type: field.type ?? null,
-            description: field.description ?? null,
-          };
-          switch (field.type) {
-            case "enum":
-            case "multi_enum":
-              if (field.enum_options && Array.isArray(field.enum_options)) {
-                fieldData.enum_options = field.enum_options
-                  .filter((o: any) => o.enabled !== false)
-                  .map((o: any) => ({
-                    gid: o.gid ?? null,
-                    name: o.name ?? null,
-                  }));
-              }
-              break;
-            case "number":
-              fieldData.precision = field.precision ?? 0;
-              break;
+  const customFields = customFieldSettings
+    .filter((setting) => setting?.custom_field)
+    .map((setting) => {
+      const field = setting.custom_field;
+      const fieldData: Record<string, unknown> = {
+        gid: field.gid ?? null,
+        name: field.name ?? null,
+        type: field.resource_type ?? null,
+        field_type: field.type ?? null,
+        description: field.description ?? null,
+      };
+      switch (field.type) {
+        case "enum":
+        case "multi_enum":
+          if (Array.isArray(field.enum_options)) {
+            fieldData.enum_options = field.enum_options
+              .filter((o: { enabled?: boolean }) => o.enabled !== false)
+              .map((o: { gid?: string; name?: string }) => ({
+                gid: o.gid ?? null,
+                name: o.name ?? null,
+              }));
           }
-          return fieldData;
-        });
-    }
-  } catch (customFieldError) {
-    logError(
-      `Error fetching custom fields for project ${projectGid}`,
-      customFieldError,
-    );
-  }
+          break;
+        case "number":
+          fieldData.precision = field.precision ?? 0;
+          break;
+      }
+      return fieldData;
+    });
 
   return {
     contents: [
@@ -162,34 +154,34 @@ async function readTaskResource(
   taskGid: string,
   uri: string,
 ): Promise<ReadResourceResult> {
-  const task = await client.getTask(taskGid, {
-    opt_fields:
-      "name,gid,notes,completed,completed_at,created_at,modified_at,assignee,assignee.name,due_on,due_at,start_on,projects,projects.name,projects.gid,tags,tags.name,tags.gid,parent,parent.name,parent.gid,num_subtasks,custom_fields,custom_fields.name,custom_fields.gid,custom_fields.type,custom_fields.display_value,custom_fields.enum_value,custom_fields.enum_value.name,resource_type",
-  });
+  // All three reads are independent: one round-trip instead of three.
+  const [task, subtasks, comments] = await Promise.all([
+    client.getTask(taskGid, {
+      opt_fields:
+        "name,gid,notes,completed,completed_at,created_at,modified_at,assignee,assignee.name,due_on,due_at,start_on,projects,projects.name,projects.gid,tags,tags.name,tags.gid,parent,parent.name,parent.gid,custom_fields,custom_fields.name,custom_fields.gid,custom_fields.type,custom_fields.display_value,custom_fields.enum_value,custom_fields.enum_value.name,resource_type",
+    }),
+    client
+      .getSubtasksForTask(taskGid, {
+        opt_fields: "name,gid,completed,assignee,assignee.name,due_on",
+      })
+      .then(({ data }) => data)
+      .catch((subtaskError) => {
+        logError(`Error fetching subtasks for task ${taskGid}`, subtaskError);
+        return [];
+      }),
+    client
+      .getStoriesForTask(taskGid, {
+        opt_fields: "gid,type,text,created_at,created_by,created_by.name",
+      })
+      .then(({ data }) => data.filter((s) => s.type === "comment").slice(0, 10))
+      .catch((storyError) => {
+        logError(`Error fetching stories for task ${taskGid}`, storyError);
+        return [];
+      }),
+  ]);
 
   if (!task) {
     throw new Error(`Task not found: ${taskGid}`);
-  }
-
-  let subtasks: any[] = [];
-  if ((task.num_subtasks ?? 0) > 0) {
-    try {
-      ({ data: subtasks } = await client.getSubtasksForTask(taskGid, {
-        opt_fields: "name,gid,completed,assignee,assignee.name,due_on",
-      }));
-    } catch (subtaskError) {
-      logError(`Error fetching subtasks for task ${taskGid}`, subtaskError);
-    }
-  }
-
-  let comments: any[] = [];
-  try {
-    const { data: stories } = await client.getStoriesForTask(taskGid, {
-      opt_fields: "gid,type,text,created_at,created_by,created_by.name",
-    });
-    comments = stories.filter((s: any) => s.type === "comment").slice(0, 10);
-  } catch (storyError) {
-    logError(`Error fetching stories for task ${taskGid}`, storyError);
   }
 
   return {
@@ -264,36 +256,41 @@ async function readTaskResource(
   };
 }
 
-export async function registerResources(
+export function registerResources(
   server: McpServer,
   client: AsanaClientWrapper,
-): Promise<void> {
-  // Register each workspace as a static resource (fetched once at startup)
-  try {
-    const { data: workspaces } = await client.listWorkspaces({
-      opt_fields: "name,gid",
-    });
-    for (const ws of workspaces) {
-      const uri = `asana://workspace/${ws.gid}`;
-      server.registerResource(
-        ws.name,
-        uri,
-        {
-          mimeType: "application/json",
-          description: `Asana workspace: ${ws.name}`,
-        },
-        async (resourceUri) => {
-          console.error(
-            "Received ReadResourceRequest:",
-            resourceUri.toString(),
-          );
-          return readWorkspaceResource(client, ws.gid, resourceUri.toString());
-        },
-      );
-    }
-  } catch (error) {
-    logError("Error registering workspace resources at startup", error);
-  }
+): void {
+  // Workspaces are listed on demand instead of fetched at startup, so the
+  // server answers `initialize` without waiting on the network and a bad
+  // token surfaces as a tool error rather than silently missing resources.
+  server.registerResource(
+    "Asana Workspace",
+    new ResourceTemplate("asana://workspace/{workspace_gid}", {
+      list: async () => {
+        const { data } = await client.listWorkspaces({
+          opt_fields: "name,gid",
+        });
+        return {
+          resources: data.map((ws) => ({
+            uri: `asana://workspace/${ws.gid}`,
+            name: ws.name,
+            mimeType: "application/json",
+            description: `Asana workspace: ${ws.name}`,
+          })),
+        };
+      },
+    }),
+    {
+      mimeType: "application/json",
+      description: "Workspace details: organization flag and email domains",
+    },
+    async (uri, variables) => {
+      const gid = Array.isArray(variables.workspace_gid)
+        ? variables.workspace_gid[0]
+        : variables.workspace_gid;
+      return readWorkspaceResource(client, gid, uri.toString());
+    },
+  );
 
   // Register project template
   server.registerResource(
@@ -304,7 +301,6 @@ export async function registerResources(
       description: "Get details for a specific Asana project by GID",
     },
     async (uri, variables) => {
-      console.error("Received ReadResourceRequest:", uri.toString());
       const gid = Array.isArray(variables.project_gid)
         ? variables.project_gid[0]
         : variables.project_gid;
@@ -321,7 +317,6 @@ export async function registerResources(
       description: "Get details for a specific Asana task by GID",
     },
     async (uri, variables) => {
-      console.error("Received ReadResourceRequest:", uri.toString());
       const gid = Array.isArray(variables.task_gid)
         ? variables.task_gid[0]
         : variables.task_gid;

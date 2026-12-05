@@ -1,7 +1,6 @@
 import { z } from "zod";
 import type { AsanaClientWrapper } from "../asana-client-wrapper.js";
-import type { PromptEntry } from "./types.js";
-import { todayISO } from "./types.js";
+import { type PromptEntry, statusLabel, todayISO } from "./types.js";
 
 export const statusUpdatePrompt: PromptEntry = {
   name: "status-update",
@@ -27,14 +26,14 @@ export const statusUpdatePrompt: PromptEntry = {
       await Promise.all([
         client.getProject(projectId, {
           opt_fields:
-            "name,notes,owner,owner.name,due_date,start_on,team,team.name,current_status,current_status.color,current_status.title",
+            "name,notes,owner,owner.name,due_date,start_on,team,team.name",
         }),
         client.getProjectTaskCounts(projectId, {
           opt_fields:
             "num_tasks,num_completed_tasks,num_incomplete_tasks,num_milestones,num_incomplete_milestones",
         }),
-        client.getProjectStatusesForProject(projectId, {
-          opt_fields: "text,color,title,author,author.name,created_at",
+        client.getStatusUpdates(projectId, {
+          opt_fields: "text,status_type,title,author,author.name,created_at",
           limit: 3,
         }),
         client.getTasksForProject(projectId, {
@@ -56,16 +55,9 @@ export const statusUpdatePrompt: PromptEntry = {
       (t: { due_on?: string | null }) => t.due_on && t.due_on < today,
     );
 
-    const statusColors: Record<string, string> = {
-      green: "On Track",
-      yellow: "At Risk",
-      red: "Off Track",
-      blue: "On Hold",
-    };
-
     const latestStatus = statuses[0];
-    const overallHealth = latestStatus?.color
-      ? (statusColors[latestStatus.color] ?? latestStatus.color)
+    const overallHealth = latestStatus?.status_type
+      ? statusLabel(latestStatus.status_type)
       : progress === "N/A"
         ? "Unknown"
         : Number.parseInt(progress, 10) >= 75
@@ -81,7 +73,7 @@ export const statusUpdatePrompt: PromptEntry = {
               const date = s.created_at
                 ? new Date(s.created_at).toLocaleDateString()
                 : "";
-              const label = s.color ? (statusColors[s.color] ?? s.color) : "";
+              const label = statusLabel(s.status_type);
               return `  [${[date, s.title, label].filter(Boolean).join(" \u00b7 ")}]\n  ${s.text}`;
             })
             .join("\n\n")

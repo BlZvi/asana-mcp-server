@@ -203,4 +203,35 @@ export const timeTools: ToolEntry[] = [
       );
     },
   },
+  {
+    readOnly: true,
+    name: "asana_get_time_tracking_categories",
+    description:
+      "List time tracking categories in a workspace (e.g. Development, Meetings). Pass a category GID when logging time to classify the entry.",
+    inputSchema: {
+      workspace: z
+        .string()
+        .optional()
+        .describe(
+          "Workspace GID. Can be omitted if ASANA_DEFAULT_WORKSPACE_GID is set.",
+        ),
+      is_archived: z
+        .boolean()
+        .optional()
+        .describe("Filter on archived status."),
+      opt_fields: z
+        .string()
+        .optional()
+        .describe(
+          "Comma-separated extra fields. Useful values: `name,color,is_archived`.",
+        ),
+    },
+    handler: async (client, { workspace, ...query }) =>
+      jsonResponse(
+        await client.getTimeTrackingCategories(
+          resolveWorkspace(workspace),
+          query,
+        ),
+      ),
+  },
 ];

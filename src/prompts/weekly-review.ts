@@ -45,8 +45,8 @@ export const weeklyReviewPrompt: PromptEntry = {
 
     const formatTask = (t: {
       name: string;
-      due_on?: string;
-      completed_at?: string;
+      due_on?: string | null;
+      completed_at?: string | null;
       projects?: { name?: string }[];
     }) => {
       const project =

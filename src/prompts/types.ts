@@ -25,3 +25,20 @@ export type PromptEntry = {
   /** Human-friendly label shown in slash-command menus. */
   title?: string;
 };
+
+/** Human label for a status update's `status_type` (projects, portfolios, goals). */
+export function statusLabel(statusType: string | undefined): string {
+  if (!statusType) return "";
+  const labels: Record<string, string> = {
+    on_track: "On Track",
+    at_risk: "At Risk",
+    off_track: "Off Track",
+    on_hold: "On Hold",
+    complete: "Complete",
+    achieved: "Achieved",
+    partial: "Partially Achieved",
+    missed: "Missed",
+    dropped: "Dropped",
+  };
+  return labels[statusType] ?? statusType;
+}

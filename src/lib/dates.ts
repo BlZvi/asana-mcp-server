@@ -73,14 +73,6 @@ export function diffDays(fromISO: string, toISO: string): number {
   return Math.round((to - from) / MS_PER_DAY);
 }
 
-/** True when the date falls on one of `businessDays` (0 = Sunday … 6 = Saturday). */
-export function isBusinessDay(
-  iso: string,
-  businessDays: number[] = defaultBusinessDays,
-): boolean {
-  return businessDays.includes(toDate(iso).getUTCDay());
-}
-
 /**
  * Count business days in the **inclusive** range `[fromISO, toISO]`.
  * Returns 0 when the range is inverted.

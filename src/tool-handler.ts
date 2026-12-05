@@ -5,6 +5,7 @@ import { errorSummary, logError } from "./lib/logging.js";
 import { activityTools } from "./tools/activity-tools.js";
 import { attachmentTools } from "./tools/attachment-tools.js";
 import { codeTools } from "./tools/code-tools.js";
+import { collaborationTools } from "./tools/collaboration-tools.js";
 import { customFieldTools } from "./tools/custom-field-tools.js";
 import { estimationTools } from "./tools/estimation-tools.js";
 import { goalTools } from "./tools/goal-tools.js";
@@ -41,6 +42,7 @@ const allToolEntries: ToolEntry[] = [
   ...timeTools,
   ...attachmentTools,
   ...customFieldTools,
+  ...collaborationTools,
   // Analytics and cross-system tools
   ...historyTools,
   ...activityTools,
@@ -95,8 +97,6 @@ export function registerTools(
         },
       },
       async (args: any) => {
-        console.error("Received CallToolRequest:", entry.name);
-
         // Dry run keeps write tools visible (so the model can plan a full
         // sequence) while guaranteeing nothing reaches Asana.
         if (isDryRunMode && !entry.readOnly) {
@@ -118,8 +118,8 @@ export function registerTools(
         try {
           return await entry.handler(client, args);
         } catch (error) {
-          // Never log the raw error: the Asana SDK embeds the bearer token in
-          // every failure it throws.
+          // Never log the raw error: HTTP client errors can embed the bearer
+          // token.
           logError(`Error executing tool ${entry.name}`, error);
           return {
             isError: true,

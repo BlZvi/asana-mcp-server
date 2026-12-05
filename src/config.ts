@@ -41,17 +41,28 @@ function parseBusinessDaysEnv(name: string, def: number[]): number[] {
   return days.size > 0 ? [...days].sort((a, b) => a - b) : def;
 }
 
-export const isReadOnlyMode = process.env.ASANA_READ_ONLY_MODE === "true";
-export const defaultWorkspaceGid = process.env.ASANA_DEFAULT_WORKSPACE_GID;
+/**
+ * Read a string env var, treating empty or whitespace-only as unset.
+ * Plugin hosts pass unset optional settings through as `""`.
+ */
+function stringEnv(name: string): string | undefined {
+  const raw = process.env[name]?.trim();
+  return raw ? raw : undefined;
+}
+
+const flagEnv = (name: string): boolean => stringEnv(name) === "true";
+
+export const isReadOnlyMode = flagEnv("ASANA_READ_ONLY_MODE");
+export const defaultWorkspaceGid = stringEnv("ASANA_DEFAULT_WORKSPACE_GID");
 
 /** When true, mutating tools describe what they would do instead of doing it. */
-export const isDryRunMode = process.env.ASANA_DRY_RUN === "true";
+export const isDryRunMode = flagEnv("ASANA_DRY_RUN");
 
 /** IANA timezone used for all "today"/due-date reasoning. */
-export const asanaTimezone = process.env.ASANA_TIMEZONE ?? "UTC";
+export const asanaTimezone = stringEnv("ASANA_TIMEZONE") ?? "UTC";
 
 /** Maximum simultaneous Asana API calls. */
-export const maxConcurrency = parseIntEnv("ASANA_MAX_CONCURRENCY", 4, 1, 10);
+export const maxConcurrency = parseIntEnv("ASANA_MAX_CONCURRENCY", 8, 1, 16);
 
 /** Ceiling on API requests a single prompt may spend. */
 export const maxRequestsPerPrompt = parseIntEnv(
@@ -62,14 +73,15 @@ export const maxRequestsPerPrompt = parseIntEnv(
 );
 
 /** When true, all caching is bypassed. */
-export const cacheDisabled = process.env.ASANA_CACHE_DISABLED === "true";
+export const cacheDisabled = flagEnv("ASANA_CACHE_DISABLED");
 
 /** Explicit GID of the story-points custom field, when known. */
-export const pointsFieldGid = process.env.ASANA_POINTS_FIELD_GID;
+export const pointsFieldGid = stringEnv("ASANA_POINTS_FIELD_GID");
 
 /** Regex used to discover the story-points field by name when no GID is set. */
 export const pointsFieldNamePattern =
-  process.env.ASANA_POINTS_FIELD_NAME ?? "^(story )?points?$|^estimate$|^size$";
+  stringEnv("ASANA_POINTS_FIELD_NAME") ??
+  "^(story )?points?$|^estimate$|^size$";
 
 /** Nominal sprint length in days. */
 export const sprintLengthDays = parseIntEnv(
@@ -86,7 +98,7 @@ export const businessDays = parseBusinessDaysEnv(
 );
 
 export function resolveWorkspace(workspace: string | undefined): string {
-  const resolved = workspace ?? defaultWorkspaceGid;
+  const resolved = workspace?.trim() || defaultWorkspaceGid;
   if (!resolved)
     throw new Error(
       "workspace is required — pass it explicitly or set the ASANA_DEFAULT_WORKSPACE_GID environment variable",
@@ -101,5 +113,5 @@ export function resolveWorkspace(workspace: string | undefined): string {
 export function resolveWorkspaceOptional(
   workspace: string | undefined,
 ): string | undefined {
-  return workspace ?? defaultWorkspaceGid;
+  return workspace?.trim() || defaultWorkspaceGid;
 }

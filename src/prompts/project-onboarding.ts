@@ -1,7 +1,6 @@
 import { z } from "zod";
 import type { AsanaClientWrapper } from "../asana-client-wrapper.js";
-import type { PromptEntry } from "./types.js";
-import { todayISO } from "./types.js";
+import { type PromptEntry, statusLabel, todayISO } from "./types.js";
 
 export const projectOnboardingPrompt: PromptEntry = {
   name: "project-onboarding",
@@ -33,7 +32,7 @@ export const projectOnboardingPrompt: PromptEntry = {
     ] = await Promise.all([
       client.getProject(projectId, {
         opt_fields:
-          "name,notes,owner,owner.name,team,team.name,due_date,start_on,current_status,current_status.text,current_status.color,current_status.title",
+          "name,notes,owner,owner.name,team,team.name,due_date,start_on",
       }),
       client.getProjectTaskCounts(projectId, {
         opt_fields:
@@ -47,8 +46,8 @@ export const projectOnboardingPrompt: PromptEntry = {
           "name,completed,assignee,assignee.name,due_on,notes,memberships,memberships.section,memberships.section.name",
         limit: 50,
       }),
-      client.getProjectStatusesForProject(projectId, {
-        opt_fields: "text,color,title,author,author.name,created_at",
+      client.getStatusUpdates(projectId, {
+        opt_fields: "text,status_type,title,author,author.name,created_at",
         limit: 3,
       }),
     ]);
@@ -104,13 +103,6 @@ ${listed}${more}`;
     }
     const teamMembers = [...memberMap.values()].sort();
 
-    const statusColors: Record<string, string> = {
-      green: "On Track",
-      yellow: "At Risk",
-      red: "Off Track",
-      blue: "On Hold",
-    };
-
     const recentStatusSection =
       statuses.length > 0
         ? statuses
@@ -118,7 +110,7 @@ ${listed}${more}`;
               const date = s.created_at
                 ? new Date(s.created_at).toLocaleDateString()
                 : "";
-              const color = s.color ? (statusColors[s.color] ?? s.color) : "";
+              const color = statusLabel(s.status_type);
               return `  [${[date, s.title, color, s.author?.name].filter(Boolean).join(" · ")}]
   ${s.text?.slice(0, 300)}${(s.text?.length ?? 0) > 300 ? "..." : ""}`;
             })

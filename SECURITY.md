@@ -25,7 +25,7 @@ This server runs locally over stdio and holds an **Asana personal access token**
 
 ## Credential handling
 
-The Asana SDK (superagent) attaches the entire HTTP request — including the `Authorization: Bearer <token>` header — to every error object it throws. A raw `console.error(err)` therefore leaks the token into terminal scrollback, MCP client logs, and CI output.
+HTTP client errors can carry the entire request — including the `Authorization: Bearer <token>` header (the official Asana SDK, formerly a dependency, did exactly this). This server now talks to Asana through its own minimal `fetch` client, which never attaches the request to errors, but the safeguards below remain as defense in depth. A raw `console.error(err)` therefore leaks the token into terminal scrollback, MCP client logs, and CI output.
 
 Mitigations:
 

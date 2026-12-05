@@ -197,21 +197,23 @@ Ask the user who they meant, then re-run \`/contributions\`.`,
       detailed: true,
     };
 
-    const current = await computeUserActivity(client, { ...shared, from, to });
-
+    // Current and comparison periods are independent: fetch them together.
     const spanDays = Math.max(1, diffDays(from, to));
-    let previous: UserActivity | null = null;
-    if (compare) {
-      const prevTo = addDaysISO(from, -1);
-      const prevFrom = addDaysISO(prevTo, -spanDays);
-      previous = await computeUserActivity(client, {
-        ...shared,
-        from: prevFrom,
-        to: prevTo,
-        include: new Set(["completed", "created"] as const),
-        detailed: false,
-      });
-    }
+    const prevTo = addDaysISO(from, -1);
+    const prevFrom = addDaysISO(prevTo, -spanDays);
+    const [current, previous]: [UserActivity, UserActivity | null] =
+      await Promise.all([
+        computeUserActivity(client, { ...shared, from, to }),
+        compare
+          ? computeUserActivity(client, {
+              ...shared,
+              from: prevFrom,
+              to: prevTo,
+              include: new Set(["completed", "created"] as const),
+              detailed: false,
+            })
+          : null,
+      ]);
 
     const who = current.user.name;
 

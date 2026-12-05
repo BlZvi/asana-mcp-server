@@ -6,7 +6,7 @@ export const projectStatusTools: ToolEntry[] = [
   {
     name: "asana_get_project_status",
     description:
-      "Get a single project status update by its GID. Returns the status object including text, color (green/yellow/red), title, author, and created_at.",
+      "DEPRECATED by Asana: prefer the asana_*_status_update tools. Get a single project status update by its GID. Returns the status object including text, color (green/yellow/red), title, author, and created_at.",
     readOnly: true,
     inputSchema: {
       project_status_gid: z
@@ -27,7 +27,7 @@ export const projectStatusTools: ToolEntry[] = [
   {
     name: "asana_get_project_statuses",
     description:
-      "List all status updates for a project, ordered newest first. Status updates are the periodic health check-ins (green/yellow/red) visible in the project's status tab. Returns an array of status objects.",
+      "DEPRECATED by Asana: prefer the asana_*_status_update tools. List all status updates for a project, ordered newest first. Status updates are the periodic health check-ins (green/yellow/red) visible in the project's status tab. Returns an array of status objects.",
     readOnly: true,
     inputSchema: {
       project_gid: z
@@ -63,7 +63,7 @@ export const projectStatusTools: ToolEntry[] = [
   {
     name: "asana_create_project_status",
     description:
-      "Create a new status update for a project (the health check-in shown in the project's status tab). Returns the created status object. Use `color` to visually signal project health.",
+      "DEPRECATED by Asana: prefer the asana_*_status_update tools. Create a new status update for a project (the health check-in shown in the project's status tab). Returns the created status object. Use `color` to visually signal project health.",
     readOnly: false,
     inputSchema: {
       project_gid: z
@@ -101,7 +101,7 @@ export const projectStatusTools: ToolEntry[] = [
   {
     name: "asana_delete_project_status",
     description:
-      "Permanently delete a project status update. This cannot be undone.",
+      "DEPRECATED by Asana: prefer the asana_*_status_update tools. Permanently delete a project status update. This cannot be undone.",
     readOnly: false,
     inputSchema: {
       project_status_gid: z

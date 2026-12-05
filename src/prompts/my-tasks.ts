@@ -33,22 +33,22 @@ export const myTasksPrompt: PromptEntry = {
     });
 
     const overdue = tasks.filter(
-      (t: { due_on?: string }) => t.due_on && t.due_on < today,
+      (t: { due_on?: string | null }) => t.due_on && t.due_on < today,
     );
     const dueToday = tasks.filter(
-      (t: { due_on?: string }) => t.due_on === today,
+      (t: { due_on?: string | null }) => t.due_on === today,
     );
     const dueThisWeek = tasks.filter(
-      (t: { due_on?: string }) =>
+      (t: { due_on?: string | null }) =>
         t.due_on && t.due_on > today && t.due_on <= nextWeek,
     );
     const later = tasks.filter(
-      (t: { due_on?: string }) => !t.due_on || t.due_on > nextWeek,
+      (t: { due_on?: string | null }) => !t.due_on || t.due_on > nextWeek,
     );
 
     const formatTask = (t: {
       name: string;
-      due_on?: string;
+      due_on?: string | null;
       projects?: { name?: string }[];
     }) => {
       const project =

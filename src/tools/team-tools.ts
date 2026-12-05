@@ -56,4 +56,60 @@ export const teamTools: ToolEntry[] = [
         await client.getTeamsForWorkspace(resolveWorkspace(workspace), opts),
       ),
   },
+  {
+    readOnly: true,
+    name: "asana_get_team_projects",
+    description:
+      "List the projects owned by a team. Archived projects are excluded unless archived is true.",
+    inputSchema: {
+      team_gid: z.string().describe("GID of the team."),
+      archived: z
+        .boolean()
+        .optional()
+        .describe(
+          "true for archived projects only, false (default) for active.",
+        ),
+      limit: z.number().optional().describe("Results per page (1-100)."),
+      offset: z
+        .string()
+        .optional()
+        .describe(
+          "Pagination offset token from a previous response's next_page.offset.",
+        ),
+      opt_fields: z
+        .string()
+        .optional()
+        .describe(
+          "Comma-separated extra fields. Useful values: `name,owner.name,due_on,current_status_update.status_type,permalink_url`.",
+        ),
+    },
+    handler: async (client, { team_gid, archived, ...query }) =>
+      jsonResponse(
+        await client.getProjectsForTeam(team_gid, {
+          ...query,
+          archived: archived ?? false,
+        }),
+      ),
+  },
+  {
+    readOnly: true,
+    name: "asana_get_team_users",
+    description:
+      "List the members of a team. Useful for workload and capacity questions scoped to one team.",
+    inputSchema: {
+      team_gid: z.string().describe("GID of the team."),
+      offset: z
+        .string()
+        .optional()
+        .describe(
+          "Pagination offset token from a previous response's next_page.offset.",
+        ),
+      opt_fields: z
+        .string()
+        .optional()
+        .describe("Comma-separated extra fields. Useful values: `name,email`."),
+    },
+    handler: async (client, { team_gid, ...query }) =>
+      jsonResponse(await client.getUsersForTeam(team_gid, query)),
+  },
 ];

@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { AsanaClientWrapper } from "../asana-client-wrapper.js";
 import {
   asanaTimezone,
+  maxConcurrency,
   maxRequestsPerPrompt,
   resolveWorkspace,
   sprintLengthDays,
@@ -240,7 +241,7 @@ export async function findComparables(
   if (cycleTargets.length > 0 && requestBudget.consume(cycleTargets.length)) {
     const results = await mapWithConcurrency(
       cycleTargets,
-      4,
+      maxConcurrency,
       async (entry): Promise<[string, number | null]> => {
         try {
           const { data } = await client.getAllStoriesForTask(entry.task.gid, {

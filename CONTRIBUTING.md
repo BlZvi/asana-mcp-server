@@ -34,7 +34,7 @@ This runs exactly what CI runs — lint, typecheck, tests, the logging guard, bu
 
 ### 1. Never log a raw error
 
-The Asana SDK (superagent) attaches the whole HTTP request to every error it throws — including `Authorization: Bearer <token>`, roughly 18 times per error object. `console.error("failed:", err)` therefore writes the user's Asana token to stderr in plaintext.
+HTTP client errors can carry the whole request — including `Authorization: Bearer <token>` (the official Asana SDK, formerly a dependency, embedded it ~18 times per error object). `console.error("failed:", err)` therefore writes the user's Asana token to stderr in plaintext.
 
 ```ts
 // NO — leaks the bearer token

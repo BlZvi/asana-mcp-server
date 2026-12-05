@@ -2,7 +2,7 @@
 
 Give your AI assistant full access to Asana. Create tasks, manage projects, analyze delivery flow, estimate work from history — all through natural language.
 
-**86 tools** | **35 slash commands** | **Autocomplete** | **Browsable resources** | Full read + write coverage
+**121 tools** | **35 slash commands** | **8 agent skills** | **One-command Claude Code plugin** | **Autocomplete** | **Browsable resources** | Full read + write coverage
 
 ## What can you do with this?
 
@@ -32,12 +32,53 @@ Run **`/asana-help`** to see every command grouped by what you're trying to do.
 | **Honest analytics** | Asana's search API caps at 100 results with no pagination. This server uses adaptive time-window bisection to get complete data — and every report states exactly what it sampled, so partial results are never mistaken for complete ones. |
 | **History, not just snapshots** | Task activity streams are parsed into structured lifecycles: time-in-section, reschedule patterns, ownership churn, cycle vs. lead time. |
 | **Safe by default** | Read-only mode, dry-run mode, destructive-operation hints, and preview-before-write on every bulk operation. |
+| **Fast** | A zero-SDK `fetch` client with no fixed request pacing: concurrency is the only throttle, and a 429 pauses every caller for exactly the `Retry-After` window. Analytics fan out in parallel, story history is cached, and every write invalidates the cache. Startup makes no network calls. |
+| **Teaches the model** | The server sends usage instructions in its `initialize` response (batch reads, `opt_fields`, analytics over capped search, preview before writes), and ships agent skills that chain tools into complete workflows. |
+
+### Performance
+
+Measured on `asana_get_project_flow_metrics` over 50 completed tasks against a local mock Asana with 30 ms latency per request; output was byte-identical between versions.
+
+| | Previous release (official `asana` SDK) | This release |
+|---|---:|---:|
+| Cold call | 6,160 ms | 453 ms |
+| Repeat call (cached) | 142 ms | 45 ms |
+| Time to `initialize` response | ~700 ms (lists workspaces first) | ~340 ms (no network) |
+| Production dependencies | 4 (incl. `asana` + `superagent`) | 3 |
 
 ## Quick Start
 
 **1. Get your Asana token** from [Asana Developer Console](https://developers.asana.com/docs/personal-access-token)
 
 **2. Add the server to your MCP client:**
+
+### Claude Code plugin (recommended)
+
+Installs the server plus its workflow skills; no JSON editing:
+
+```
+/plugin marketplace add BLZvi/asana-mcp-server
+/plugin install asana@blzvi
+```
+
+Claude Code asks for your Asana token (stored in your OS keychain) and optional settings: default workspace GID, timezone, read-only mode, and dry-run mode. Change them later with `/plugin configure asana@blzvi`. Requires Node.js 22+ (the server runs through `npx`).
+
+#### Skills
+
+Claude loads these when your request matches, or run them directly as `/asana:<skill>`:
+
+| Skill | Use it for |
+|---|---|
+| `standup` | Done since the last working day, due today, blocked, plus optional overdue triage |
+| `capture-tasks` | Meeting notes or a braindump turned into tasks with owners, dates and projects, after a preview |
+| `sprint-planning` | Capacity range from measured velocity, backlog candidates, estimates from comparable past tasks |
+| `project-health` | Red/yellow/green report with evidence: overdue, stale, blocked, bottlenecks, cycle time |
+| `task-deep-dive` | "Why is this late?": section timeline, reschedules, ownership churn, blockers |
+| `code-to-asana` | Branch, commits or PR matched to tasks, progress comments, commit audit, release notes |
+| `weekly-status` | Project or personal weekly update, optionally posted as an Asana status update |
+| `goal-progress` | Goal pace vs time elapsed, contradictions between status and numbers, metric updates and goal check-ins |
+
+Every skill shows a preview and waits for your confirmation before writing, and respects read-only and dry-run mode.
 
 ### Claude Desktop
 
@@ -81,32 +122,13 @@ npm install
 
 Then use `node build/index.js` instead of `npx -y @blzvi/asana-mcp-server` in the examples above.
 
-## 86 Tools Across 20 Categories
+## 121 Tools
 
-Full CRUD coverage of the Asana API — your AI can read **and** write.
+Covers the core Asana work-management API: tasks, projects, sections, tags, custom fields, portfolios, goals and goal metrics, status updates, templates, duplication, followers, project members, dependencies, comments (create, edit, delete, react), attachments, time tracking, users and teams. That is 120 of the 271 endpoints in Asana's public OpenAPI spec, leaving out Asana's separate `tickets`/`releases`/`teamspaces` product API. What is not wrapped: enterprise administration (audit logs, org exports, roles, SCIM-style user management), webhooks and events, and newer resource-management APIs (budgets, rates, allocations, tables/records, OOO entries).
 
-| Category | Tools | What you can do |
-|---|:---:|---|
-| **History & Flow** | 2 | Task lifecycle reconstruction, project cycle-time/bottleneck analysis |
-| **Activity** | 1 | Per-person work history over any date range, with coverage reporting |
-| **Estimation** | 2 | Find comparable completed tasks, compute velocity with outlier detection |
-| **Code Bridge** | 1 | Resolve branch names / commit messages to Asana tasks |
-| **Tasks** | 12 | Search, create, update, delete, list by project/section/tag, batch get (up to 25), subtasks, multi-project |
-| **Task Relationships** | 3 | Dependencies, dependents, reparenting |
-| **Projects** | 7 | Search by name, CRUD, get sections & task counts |
-| **Project Statuses** | 4 | CRUD for project status updates |
-| **Sections** | 6 | CRUD, reorder, move tasks between sections |
-| **Tags** | 9 | CRUD, add/remove from tasks, list by workspace/task |
-| **Custom Fields** | 7 | Create/manage field definitions and enum options |
-| **Portfolios** | 8 | CRUD, add/remove projects from portfolios |
-| **Goals** | 5 | CRUD for workspace goals |
-| **Time Tracking** | 7 | Log hours, manage entries, browse time periods |
-| **Comments & Stories** | 2 | Read activity feed, post comments (plain or rich HTML) |
-| **Attachments** | 4 | List, inspect, delete, attach external URLs |
-| **Users** | 2 | Look up users by GID, email, or `me` |
-| **Teams** | 2 | Get team info, list teams in workspace |
-| **Typeahead** | 1 | Fuzzy search any resource type by name |
-| **Workspaces** | 1 | List all accessible workspaces |
+On top of the raw API, 6 analytics tools compute what the API can't return directly: task lifecycles, flow metrics, per-person activity, velocity, comparable-task estimates, and code-reference matching.
+
+The [full tool reference](#full-tool-reference) is generated from the code (`npm run docs`), so it is always exact.
 
 ## 35 Slash Commands
 
@@ -205,7 +227,7 @@ Expose Asana data as MCP resources that clients can browse directly:
 | `ASANA_READ_ONLY_MODE` | `false` | `true` disables and hides all write operations |
 | `ASANA_DRY_RUN` | `false` | `true` keeps write tools visible but reports what they *would* do without calling Asana |
 | `ASANA_TIMEZONE` | `UTC` | IANA timezone for all "today"/overdue reasoning (e.g. `America/New_York`) |
-| `ASANA_MAX_CONCURRENCY` | `4` | Simultaneous Asana API calls (1–10) |
+| `ASANA_MAX_CONCURRENCY` | `8` | Simultaneous Asana API calls (1–16). The only client-side throttle; 429s pause all calls for the server-specified `Retry-After` |
 | `ASANA_MAX_REQUESTS_PER_PROMPT` | `80` | Request budget per analytics command (10–500) |
 | `ASANA_CACHE_DISABLED` | `false` | `true` bypasses all response caching |
 | `ASANA_POINTS_FIELD_GID` | — | Explicit story-points custom field GID |
@@ -213,17 +235,17 @@ Expose Asana data as MCP resources that clients can browse directly:
 | `ASANA_SPRINT_LENGTH_DAYS` | `14` | Default period length for velocity |
 | `ASANA_BUSINESS_DAYS` | `1,2,3,4,5` | Working days (0 = Sunday) |
 
-Bad or missing config never throws — every value degrades to its default.
+Bad or missing config never throws — every value degrades to its default. Empty values count as unset.
 
 > **Set `ASANA_TIMEZONE`.** The default of UTC means a user in UTC-8 at 5pm gets tomorrow's date, and tasks get flagged overdue a day early.
 
 ## Safety Modes
 
-**Read-only** (`ASANA_READ_ONLY_MODE=true`) — hides all 43 write tools and 7 write commands. For safe exploration, shared environments, and audit/reporting use.
+**Read-only** (`ASANA_READ_ONLY_MODE=true`) — hides all 61 write tools and 7 write commands. For safe exploration, shared environments, and audit/reporting use.
 
 **Dry run** (`ASANA_DRY_RUN=true`) — write tools stay *visible* so the model can plan a complete sequence, but each returns `"would have created task X"` instead of calling Asana. Use this to rehearse a bulk operation before committing to it.
 
-**Tool annotations** — every tool reports `readOnlyHint`, `destructiveHint`, and `idempotentHint`, so clients can auto-approve safe reads while prompting for confirmation on the 13 genuinely destructive operations.
+**Tool annotations** — every tool reports `readOnlyHint`, `destructiveHint`, and `idempotentHint`, so clients can auto-approve safe reads while prompting for confirmation on the 16 genuinely destructive operations.
 
 ## How the analytics stay honest
 
@@ -247,24 +269,23 @@ What's coming next:
 
 - **Elicitation** — Structured confirmation dialogs for bulk writes (currently prose-based preview + confirm)
 - **Structured output** — `outputSchema` on read tools so clients render tables instead of JSON
-- **Remove dependencies/dependents** — Complete dependency management (currently add-only)
-- **Story CRUD** — Edit and delete comments (currently read + create)
-- **Duplicate project** — Create projects from templates
-- **Test coverage** — Unit and integration tests with vitest
 
 ## Full Tool Reference
+
+<!-- tools:start -->
+121 tools. ✎ = writes to Asana (hidden in read-only mode).
 
 <details>
 <summary><strong>History, Flow & Analytics</strong> — 6 tools</summary>
 
 | Tool | Description |
 |---|---|
-| `asana_get_task_history` | Reconstruct a task's full lifecycle from its activity stream: event timeline, time per section, cycle/lead time, reschedule history with slip days, ownership churn, and triggered risk signals |
-| `asana_get_project_flow_metrics` | Cycle/lead time percentiles, section bottlenecks, weekly throughput, reschedule rates, and worst-offending tasks for a project |
-| `asana_get_user_activity` | What a person completed and created over a date range, aggregated by month and project, with full coverage reporting and methodology caveats |
-| `asana_find_comparable_tasks` | Find completed tasks similar to a target, returning their estimates **and** actual cycle times for reference-class forecasting |
-| `asana_get_velocity` | Velocity for a person or project using median + MAD, with bulk-close outlier detection and points-coverage reporting |
-| `asana_match_tasks_to_refs` | Resolve branch names, commit messages, and PR titles to Asana tasks |
+| `asana_get_task_history` | Reconstruct a task's full lifecycle from its Asana activity stream. |
+| `asana_get_project_flow_metrics` | Compute delivery-flow statistics for a project by replaying the activity stream of its recently-completed tasks. |
+| `asana_get_user_activity` | Summarize what a person did in Asana over a date range: tasks completed, tasks created, optional comment activity, and current open workload. |
+| `asana_find_comparable_tasks` | Find completed tasks similar to a target task, to anchor an estimate on real history (reference-class forecasting). |
+| `asana_get_velocity` | Compute delivery velocity for a person or project over recent periods. |
+| `asana_match_tasks_to_refs` | Resolve code references — branch names, commit subjects, PR titles — to the Asana tasks they refer to. |
 
 </details>
 
@@ -273,29 +294,61 @@ What's coming next:
 
 | Tool | Description |
 |---|---|
-| `asana_search_tasks` | Search tasks with advanced filtering (assignee, project, tags, custom fields, etc.) |
-| `asana_get_task` | Get detailed information about a task |
-| `asana_get_multiple_tasks_by_gid` | Get details for up to 25 tasks at once |
-| `asana_create_task` | Create a task in a project (supports section placement via `memberships`) |
-| `asana_update_task` | Update task details (name, assignee, due date, custom fields, etc.) |
-| `asana_delete_task` | Permanently delete a task |
-| `asana_get_tasks_for_project` | List all tasks in a project |
-| `asana_get_tasks_for_section` | List all tasks in a section |
-| `asana_create_subtask` | Create a subtask under a parent task |
-| `asana_get_subtasks` | Get all subtasks of a task |
-| `asana_add_project_to_task` | Add a task to a project |
-| `asana_remove_project_from_task` | Remove a task from a project |
+| `asana_search_tasks` | Full-text search for tasks across a workspace with advanced filters. |
+| `asana_get_task` | Get full details for a single task by GID. |
+| `asana_create_task` ✎ | Create a new task. |
+| `asana_update_task` ✎ | Update fields on an existing task. |
+| `asana_create_subtask` ✎ | Create a subtask under an existing task. |
+| `asana_get_multiple_tasks_by_gid` | Fetch up to 25 tasks by GID in a single call. |
+| `asana_add_project_to_task` ✎ | Add an existing task to a project (tasks can belong to multiple projects). |
+| `asana_remove_project_from_task` ✎ | Remove a task from a project. |
+| `asana_delete_task` ✎ | Permanently delete a task including all its subtasks. |
+| `asana_get_subtasks` | List all direct subtasks of a task. |
+| `asana_get_tasks_for_project` | List all tasks in a project (direct members only, not subtasks). |
+| `asana_get_tasks_for_section` | List all tasks in a specific project section. |
 
 </details>
 
 <details>
-<summary><strong>Task Relationships</strong> — 3 tools</summary>
+<summary><strong>Task Relationships</strong> — 8 tools</summary>
 
 | Tool | Description |
 |---|---|
-| `asana_add_task_dependencies` | Set tasks that a task depends on |
-| `asana_add_task_dependents` | Set tasks that depend on a task |
-| `asana_set_parent_for_task` | Set/change a task's parent and position |
+| `asana_add_task_dependencies` ✎ | Mark one or more tasks as dependencies of a given task (i.e. |
+| `asana_add_task_dependents` ✎ | Mark one or more tasks as dependents of a given task (i.e. |
+| `asana_set_parent_for_task` ✎ | Convert a task into a subtask by assigning it a parent task. |
+| `asana_get_task_dependencies` | List the tasks a task is waiting on (its blockers). |
+| `asana_get_task_dependents` | List the tasks that are waiting on this task (what it blocks). |
+| `asana_remove_task_dependencies` ✎ | Unlink blockers from a task: the task no longer waits on the listed tasks. |
+| `asana_remove_task_dependents` ✎ | Unlink dependents from a task: the listed tasks no longer wait on it. |
+| `asana_get_projects_for_task` | List every project a task belongs to (a task can be multi-homed in several projects). |
+
+</details>
+
+<details>
+<summary><strong>Collaboration, Status Updates & Templates</strong> — 19 tools</summary>
+
+| Tool | Description |
+|---|---|
+| `asana_add_followers` ✎ | Add followers (collaborators) to a task, project or goal. |
+| `asana_remove_followers` ✎ | Remove followers from a task, project or goal. |
+| `asana_add_project_members` ✎ | Give users access to a project as members. |
+| `asana_remove_project_members` ✎ | Revoke users' membership of a project. |
+| `asana_get_project_memberships` | List who has access to a project and at what level (editor, commenter, viewer). |
+| `asana_get_status_updates` | List status updates posted on a project, portfolio or goal, newest first. |
+| `asana_get_status_update` | Get one status update by GID, including its full text, status and author. |
+| `asana_create_status_update` ✎ | Post a status update on a project, portfolio or goal. |
+| `asana_delete_status_update` ✎ | Permanently delete a status update. |
+| `asana_duplicate_task` ✎ | Copy a task, optionally with its subtasks, notes, assignee, dates, attachments, tags, followers, projects, dependencies or parent. |
+| `asana_duplicate_project` ✎ | Copy a project with all its tasks, views and rules. |
+| `asana_get_job` | Check an asynchronous job started by duplicate or template tools. |
+| `asana_get_project_templates` | List project templates in a workspace or team. |
+| `asana_instantiate_project_template` ✎ | Create a new project from a project template. |
+| `asana_get_task_templates` | List task templates available in a project. |
+| `asana_instantiate_task_template` ✎ | Create a task from a task template. |
+| `asana_get_task_by_custom_id` | Fetch a task by its human-readable custom ID (e.g. |
+| `asana_get_my_tasks` | List tasks in a user's My Tasks list, exactly as they see it in Asana: everything assigned to them, including tasks outside any project. |
+| `asana_search_projects_advanced` | Full-text project search with filters (owner, members, team, portfolio, completion), sorted by relevance or date. |
 
 </details>
 
@@ -304,25 +357,25 @@ What's coming next:
 
 | Tool | Description |
 |---|---|
-| `asana_search_projects` | Search projects by name pattern |
-| `asana_get_project` | Get project details |
-| `asana_create_project` | Create a new project |
-| `asana_update_project` | Update project details |
-| `asana_delete_project` | Delete a project |
-| `asana_get_project_task_counts` | Get task count breakdown for a project |
-| `asana_get_project_sections` | Get sections in a project |
+| `asana_search_projects` | Search for projects in a workspace by name using a regex pattern. |
+| `asana_get_project` | Get full details for a project by GID. |
+| `asana_get_project_task_counts` | Get task counts for a project broken down by completion status. |
+| `asana_get_project_sections` | List all sections in a project. |
+| `asana_create_project` ✎ | Create a new project in a workspace. |
+| `asana_update_project` ✎ | Update fields on an existing project. |
+| `asana_delete_project` ✎ | Permanently delete a project and all its tasks. |
 
 </details>
 
 <details>
-<summary><strong>Project Statuses</strong> — 4 tools</summary>
+<summary><strong>Project Statuses (deprecated by Asana)</strong> — 4 tools</summary>
 
 | Tool | Description |
 |---|---|
-| `asana_get_project_statuses` | Get all status updates for a project |
-| `asana_get_project_status` | Get a specific project status |
-| `asana_create_project_status` | Create a project status update |
-| `asana_delete_project_status` | Delete a project status update |
+| `asana_get_project_status` | DEPRECATED by Asana: prefer the asana_*_status_update tools. |
+| `asana_get_project_statuses` | DEPRECATED by Asana: prefer the asana_*_status_update tools. |
+| `asana_create_project_status` ✎ | DEPRECATED by Asana: prefer the asana_*_status_update tools. |
+| `asana_delete_project_status` ✎ | DEPRECATED by Asana: prefer the asana_*_status_update tools. |
 
 </details>
 
@@ -331,12 +384,12 @@ What's coming next:
 
 | Tool | Description |
 |---|---|
-| `asana_get_section` | Get section details |
-| `asana_create_section` | Create a section in a project |
-| `asana_update_section` | Rename a section |
-| `asana_delete_section` | Delete a section |
-| `asana_move_section` | Reorder a section within a project |
-| `asana_add_task_to_section` | Move a task to a section |
+| `asana_get_section` | Get details for a single section by GID. |
+| `asana_create_section` ✎ | Create a new section in a project. |
+| `asana_update_section` ✎ | Rename an existing section. |
+| `asana_delete_section` ✎ | Delete a section from a project. |
+| `asana_move_section` ✎ | Reorder a section within a project by moving it before or after another section. |
+| `asana_add_task_to_section` ✎ | Move a task into a specific section within a project. |
 
 </details>
 
@@ -345,15 +398,15 @@ What's coming next:
 
 | Tool | Description |
 |---|---|
-| `asana_get_tag` | Get tag details |
-| `asana_get_tags_for_task` | Get tags on a task |
-| `asana_get_tasks_for_tag` | Get tasks with a specific tag |
-| `asana_get_tags_for_workspace` | List tags in a workspace |
-| `asana_create_tag_for_workspace` | Create a new tag |
-| `asana_update_tag` | Update a tag |
-| `asana_delete_tag` | Delete a tag |
-| `asana_add_tag_to_task` | Add a tag to a task |
-| `asana_remove_tag_from_task` | Remove a tag from a task |
+| `asana_get_tag` | Get full details for a single tag by GID. |
+| `asana_get_tags_for_task` | List all tags currently applied to a task. |
+| `asana_get_tags_for_workspace` | List all tags in a workspace. |
+| `asana_update_tag` ✎ | Update the name, color, or notes of an existing tag. |
+| `asana_delete_tag` ✎ | Permanently delete a tag from the workspace. |
+| `asana_get_tasks_for_tag` | List all tasks that have a specific tag applied. |
+| `asana_create_tag_for_workspace` ✎ | Create a new tag in a workspace. |
+| `asana_add_tag_to_task` ✎ | Apply a tag to a task. |
+| `asana_remove_tag_from_task` ✎ | Remove a tag from a task (does not delete the tag itself). |
 
 </details>
 
@@ -362,13 +415,13 @@ What's coming next:
 
 | Tool | Description |
 |---|---|
-| `asana_get_custom_fields_for_workspace` | List all custom field definitions in a workspace |
-| `asana_get_custom_field` | Get custom field details (including enum options and GIDs) |
-| `asana_create_custom_field` | Create a new custom field (text, number, enum, date, people) |
-| `asana_update_custom_field` | Update custom field name, description, or number settings |
-| `asana_delete_custom_field` | Permanently delete a custom field from the workspace |
-| `asana_create_enum_option` | Add a new option to an enum or multi_enum custom field |
-| `asana_update_enum_option` | Update an enum option's name, color, or enabled status |
+| `asana_get_custom_fields_for_workspace` | List all custom field definitions in a workspace. |
+| `asana_get_custom_field` | Get full details for a custom field by GID. |
+| `asana_create_custom_field` ✎ | Create a new custom field in a workspace. |
+| `asana_update_custom_field` ✎ | Update a custom field's name, description, or settings. |
+| `asana_delete_custom_field` ✎ | Permanently delete a custom field from the workspace. |
+| `asana_create_enum_option` ✎ | Add a new option to an enum or multi_enum custom field. |
+| `asana_update_enum_option` ✎ | Update an enum option's name, color, or enabled status. |
 
 </details>
 
@@ -377,52 +430,61 @@ What's coming next:
 
 | Tool | Description |
 |---|---|
-| `asana_get_portfolio` | Get portfolio details |
-| `asana_get_portfolios` | List portfolios in a workspace |
-| `asana_create_portfolio` | Create a portfolio |
-| `asana_update_portfolio` | Update a portfolio |
-| `asana_delete_portfolio` | Delete a portfolio |
-| `asana_get_portfolio_items` | Get projects in a portfolio |
-| `asana_add_portfolio_item` | Add a project to a portfolio |
-| `asana_remove_portfolio_item` | Remove a project from a portfolio |
+| `asana_get_portfolio` | Get full details for a portfolio by GID. |
+| `asana_get_portfolios` | List portfolios in a workspace. |
+| `asana_create_portfolio` ✎ | Create a new portfolio in a workspace. |
+| `asana_update_portfolio` ✎ | Update the name, color, or public visibility of a portfolio. |
+| `asana_delete_portfolio` ✎ | Permanently delete a portfolio. |
+| `asana_get_portfolio_items` | List all projects in a portfolio. |
+| `asana_add_portfolio_item` ✎ | Add a project to a portfolio. |
+| `asana_remove_portfolio_item` ✎ | Remove a project from a portfolio. |
 
 </details>
 
 <details>
-<summary><strong>Goals</strong> — 5 tools</summary>
+<summary><strong>Goals</strong> — 11 tools</summary>
 
 | Tool | Description |
 |---|---|
-| `asana_get_goal` | Get goal details |
-| `asana_get_goals` | List goals in a workspace |
-| `asana_create_goal` | Create a goal |
-| `asana_update_goal` | Update a goal |
-| `asana_delete_goal` | Delete a goal |
+| `asana_get_goal` | Get full details for a goal by GID. |
+| `asana_get_goals` | List goals in a workspace. |
+| `asana_create_goal` ✎ | Create a new goal in a workspace. |
+| `asana_update_goal` ✎ | Update fields on an existing goal. |
+| `asana_delete_goal` ✎ | Permanently delete a goal. |
+| `asana_get_goal_relationships` | List what supports a goal: sub-goals, projects, portfolios and tasks, with each one's contribution weight. |
+| `asana_get_parent_goals` | List the goals that this goal supports (one level up the goal tree). |
+| `asana_add_supporting_relationship` ✎ | Link a sub-goal, project, portfolio or task as supporting a goal, optionally weighting its contribution to the goal's progress. |
+| `asana_remove_supporting_relationship` ✎ | Unlink a supporting resource from a goal. |
+| `asana_set_goal_metric` ✎ | Define how a goal is measured: a numeric target with an initial value, unit (none, percentage, currency) and precision. |
+| `asana_set_goal_progress` ✎ | Update a goal's current metric value (its progress). |
 
 </details>
 
 <details>
-<summary><strong>Time Tracking & Periods</strong> — 7 tools</summary>
+<summary><strong>Time Tracking & Periods</strong> — 8 tools</summary>
 
 | Tool | Description |
 |---|---|
-| `asana_get_time_periods` | List time periods in a workspace (quarters, fiscal years) |
-| `asana_get_time_period` | Get time period details |
-| `asana_get_time_tracking_entries` | Get time entries for a task |
-| `asana_get_time_tracking_entry` | Get a specific time entry |
-| `asana_create_time_tracking_entry` | Log time on a task |
-| `asana_update_time_tracking_entry` | Update a time entry |
-| `asana_delete_time_tracking_entry` | Delete a time entry |
+| `asana_get_time_periods` | List all time periods in a workspace (fiscal years, halves, and quarters). |
+| `asana_get_time_period` | Get full details for a single time period by GID. |
+| `asana_get_time_tracking_entries` | List all time tracking entries logged for a task. |
+| `asana_create_time_tracking_entry` ✎ | Log time spent on a task. |
+| `asana_get_time_tracking_entry` | Get a single time tracking entry by GID. |
+| `asana_update_time_tracking_entry` ✎ | Update the duration or date of an existing time tracking entry. |
+| `asana_delete_time_tracking_entry` ✎ | Permanently delete a time tracking entry from a task. |
+| `asana_get_time_tracking_categories` | List time tracking categories in a workspace (e.g. |
 
 </details>
 
 <details>
-<summary><strong>Comments & Stories</strong> — 2 tools</summary>
+<summary><strong>Comments & Stories</strong> — 4 tools</summary>
 
 | Tool | Description |
 |---|---|
-| `asana_get_task_stories` | Get comments and activity for a task |
-| `asana_create_task_story` | Add a comment to a task (plain text or rich HTML) |
+| `asana_get_task_stories` | Get all stories (comments and system activity) for a task, ordered oldest first. |
+| `asana_create_task_story` ✎ | Add a comment to a task. |
+| `asana_update_story` ✎ | Edit a comment's text, pin or unpin it, or add/remove your emoji reaction. |
+| `asana_delete_story` ✎ | Permanently delete a comment you wrote. |
 
 </details>
 
@@ -431,10 +493,10 @@ What's coming next:
 
 | Tool | Description |
 |---|---|
-| `asana_get_attachments_for_object` | List all attachments on a task or project |
-| `asana_get_attachment` | Get attachment details (including download URL) |
-| `asana_delete_attachment` | Delete an attachment |
-| `asana_create_attachment_for_object` | Attach an external URL link to a task or project |
+| `asana_get_attachments_for_object` | List all attachments on a task or project. |
+| `asana_get_attachment` | Get full details for a single attachment by GID. |
+| `asana_delete_attachment` ✎ | Delete an attachment from a task or project. |
+| `asana_create_attachment_for_object` ✎ | Attach an external URL link to a task or project. |
 
 </details>
 
@@ -443,18 +505,20 @@ What's coming next:
 
 | Tool | Description |
 |---|---|
-| `asana_get_user` | Get user details by GID, email, or `'me'` (current user) |
-| `asana_get_users_for_workspace` | List all users in a workspace (find GIDs by name or email) |
+| `asana_get_user` | Get details for an Asana user by GID, email address, or `'me'` (current user). |
+| `asana_get_users_for_workspace` | List all users in a workspace. |
 
 </details>
 
 <details>
-<summary><strong>Teams</strong> — 2 tools</summary>
+<summary><strong>Teams</strong> — 4 tools</summary>
 
 | Tool | Description |
 |---|---|
-| `asana_get_team` | Get team details |
-| `asana_get_teams_for_workspace` | List all teams in a workspace |
+| `asana_get_team` | Get details for a team by GID. |
+| `asana_get_teams_for_workspace` | List all teams in a workspace. |
+| `asana_get_team_projects` | List the projects owned by a team. |
+| `asana_get_team_users` | List the members of a team. |
 
 </details>
 
@@ -463,7 +527,7 @@ What's coming next:
 
 | Tool | Description |
 |---|---|
-| `asana_typeahead` | Fuzzy-search for tasks, projects, users, tags, teams, portfolios, or goals by partial name |
+| `asana_typeahead` | Search for Asana objects (tasks, projects, users, tags, teams, portfolios, goals) by partial name. |
 
 </details>
 
@@ -472,15 +536,16 @@ What's coming next:
 
 | Tool | Description |
 |---|---|
-| `asana_list_workspaces` | List all available workspaces |
+| `asana_list_workspaces` | List all Asana workspaces accessible to the current token. |
 
 </details>
+<!-- tools:end -->
 
 ## Security
 
 This server holds an Asana personal access token with your full permissions. It writes nothing to disk, talks only to `app.asana.com`, and never logs credentials.
 
-That last point takes active effort: the Asana SDK attaches the `Authorization: Bearer <token>` header to every error it throws, so a naive `console.error(err)` would leak your token into terminal scrollback and client logs. All error output is routed through a redacting summariser, and CI fails if any code path passes a raw error to `console.*`.
+That last point takes active effort. The server talks to Asana through its own minimal `fetch` client, whose errors never carry the request; on top of that, HTTP client errors in general can embed the `Authorization: Bearer <token>` header (the official Asana SDK did), so a naive `console.error(err)` would leak your token into terminal scrollback and client logs. All error output is routed through a redacting summariser, and CI fails if any code path passes a raw error to `console.*`.
 
 See [SECURITY.md](SECURITY.md) for the full threat model and reporting process.
 

@@ -1,11 +1,12 @@
 /**
  * Safe logging for a process that holds a bearer token.
  *
- * The Asana SDK (superagent) attaches the whole HTTP request to every error it
- * throws, including the `Authorization: Bearer <token>` header — it appears ~18
- * times in a single failed-request error object. Passing such an error straight
- * to `console.error` writes the caller's Asana token to stderr in plaintext,
- * where it lands in terminal scrollback, MCP client logs, and CI output.
+ * HTTP client errors commonly carry the whole request, including the
+ * `Authorization: Bearer <token>` header (the official Asana SDK, which this
+ * server used to depend on, embedded it ~18 times per error). Passing such an
+ * error straight to `console.error` writes the token to stderr in plaintext,
+ * where it lands in terminal scrollback, MCP client logs, and CI output. Our own
+ * client never attaches the request, but this layer stays as defense in depth.
  *
  * Nothing in this server may log a raw error. Use `errorSummary` for structured
  * detail and `redact` for any free-form string.
@@ -37,7 +38,7 @@ export function redact(input: string): string {
     .replace(ASANA_PAT, REDACTED);
 }
 
-/** HTTP status pulled from the various shapes the Asana SDK produces. */
+/** HTTP status pulled from the various shapes HTTP client errors take. */
 function statusOf(err: any): number | undefined {
   const candidates = [
     err?.status,
@@ -134,8 +135,4 @@ export function formatError(err: unknown): string {
  */
 export function logError(context: string, err: unknown): void {
   console.error(`${context}: ${formatError(err)}`);
-}
-
-export function logInfo(message: string): void {
-  console.error(redact(message));
 }

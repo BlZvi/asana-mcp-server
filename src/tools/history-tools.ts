@@ -13,7 +13,11 @@
 
 import { z } from "zod";
 import type { AsanaClientWrapper } from "../asana-client-wrapper.js";
-import { businessDays, maxRequestsPerPrompt } from "../config.js";
+import {
+  businessDays,
+  maxConcurrency,
+  maxRequestsPerPrompt,
+} from "../config.js";
 import { addDaysISO, todayISO } from "../lib/dates.js";
 import {
   computeLifecycle,
@@ -49,7 +53,7 @@ const DEFAULT_FLOW_TASKS = 50;
 /** Default lookback window for "recently completed". */
 const DEFAULT_LOOKBACK_DAYS = 90;
 /** Simultaneous story fetches during the flow-metrics fan-out. */
-const FLOW_CONCURRENCY = 4;
+const FLOW_CONCURRENCY = maxConcurrency;
 /** Page size used when listing a project's tasks. Asana's max is 100. */
 const PROJECT_PAGE_LIMIT = 100;
 /** Number of entries in each "worst offender" list. */
@@ -416,7 +420,7 @@ export async function computeFlowMetrics(
 }
 
 /** Default `completed_since`: DEFAULT_LOOKBACK_DAYS ago in the configured tz. */
-export function defaultCompletedSince(): string {
+function defaultCompletedSince(): string {
   return addDaysISO(todayISO(), -DEFAULT_LOOKBACK_DAYS);
 }
 

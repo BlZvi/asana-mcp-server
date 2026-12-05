@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "asana",
+  "displayName": "Asana",
+  "version": "1.0.0",
+  "description": "Full Asana access for Claude Code: 121 MCP tools (tasks, projects, search, goals and metrics, portfolios, status updates, templates, history and flow analytics, velocity, code-to-task linking) plus agent skills for standups, note capture, sprint planning, project health, task deep-dives, code linking, weekly status and goal progress.",
+  "author": {
+    "name": "Zvi Blitsman",
+    "url": "https://github.com/BLZvi"
+  },
+  "homepage": "https://github.com/BLZvi/asana-mcp-server#readme",
+  "repository": "https://github.com/BLZvi/asana-mcp-server",
+  "license": "MIT",
+  "keywords": [
+    "asana",
+    "mcp",
+    "project-management",
+    "task-management",
+    "sprint-planning",
+    "standup",
+    "status-report",
+    "productivity"
+  ],
+  "mcpServers": {
+    "asana": {
+      "command": "npx",
+      "args": ["-y", "@blzvi/asana-mcp-server"],
+      "env": {
+        "ASANA_ACCESS_TOKEN": "${user_config.asana_access_token}",
+        "ASANA_DEFAULT_WORKSPACE_GID": "${user_config.default_workspace_gid}",
+        "ASANA_TIMEZONE": "${user_config.timezone}",
+        "ASANA_READ_ONLY_MODE": "${user_config.read_only}",
+        "ASANA_DRY_RUN": "${user_config.dry_run}"
+      }
+    }
+  },
+  "userConfig": {
+    "asana_access_token": {
+      "type": "string",
+      "title": "Asana personal access token",
+      "description": "Create one at https://app.asana.com/0/my-apps (Personal access token). Stored in your OS credential store, never in settings.json.",
+      "sensitive": true,
+      "required": true
+    },
+    "default_workspace_gid": {
+      "type": "string",
+      "title": "Default workspace GID",
+      "description": "Optional. Numeric GID of the workspace to use when a tool call omits one. Leave empty if you have a single workspace or want to pick per call (asana_list_workspaces lists them).",
+      "default": ""
+    },
+    "timezone": {
+      "type": "string",
+      "title": "Timezone",
+      "description": "IANA timezone used for 'today', due dates and date windows, e.g. America/New_York or Europe/Berlin.",
+      "default": "UTC"
+    },
+    "read_only": {
+      "type": "boolean",
+      "title": "Read-only mode",
+      "description": "Hide every tool that can create, update or delete anything in Asana.",
+      "default": false
+    },
+    "dry_run": {
+      "type": "boolean",
+      "title": "Dry-run mode",
+      "description": "Keep write tools visible but return what they would do instead of changing Asana. Useful for trying out skills safely.",
+      "default": false
+    }
+  }
+}

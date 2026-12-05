@@ -167,7 +167,6 @@ export function registerPrompts(
         argsSchema: withCompleters(entry.argsSchema, client) as any,
       },
       async (args: any) => {
-        console.error("Received GetPromptRequest:", entry.name);
         try {
           return await entry.handler(
             client,
