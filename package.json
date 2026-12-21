@@ -3,7 +3,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "The fastest, most complete Asana MCP server: 124 tools, 35 slash commands, 8 agent skills, Claude Code plugin, zero-SDK fetch client",
   "main": "build/index.js",
   "type": "module",
