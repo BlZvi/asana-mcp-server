@@ -25,7 +25,7 @@ export const COMMENT_SCAN_CAP = 60;
 const COMMENT_SCAN_CONCURRENCY = maxConcurrency;
 
 const COMPLETED_OPT_FIELDS =
-  "name,permalink_url,completed_at,completed,projects.name,projects.gid,custom_fields.name,custom_fields.gid,custom_fields.type,custom_fields.number_value,custom_fields.display_value";
+  "name,permalink_url,completed_at,completed,projects.name,projects.gid,custom_fields.name,custom_fields.gid,custom_fields.resource_subtype,custom_fields.number_value,custom_fields.display_value";
 const CREATED_OPT_FIELDS =
   "name,permalink_url,created_at,completed,projects.name,projects.gid";
 const OPEN_OPT_FIELDS = "name,permalink_url,due_on,projects.name";

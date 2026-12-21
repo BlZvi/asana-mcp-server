@@ -1,6 +1,6 @@
 import { cacheDisabled, maxConcurrency } from "./config.js";
 import { cacheKey, TTL, TTLCache } from "./lib/cache.js";
-import { logError } from "./lib/logging.js";
+import { formatError, logError } from "./lib/logging.js";
 import { RateLimiter } from "./lib/rate-limiter.js";
 import {
   searchTasksWindowed as runWindowedSearch,
@@ -8,12 +8,14 @@ import {
   type WindowedResult,
   type WindowField,
 } from "./lib/windowed-search.js";
+import { statusOptions, withLegacyColor } from "./project-status.js";
 
 /** Asana resources are open-ended JSON; consumers pick the fields they asked for. */
 // Deliberate boundary type: tools forward Asana payloads verbatim and read
 // fields selected via opt_fields, so a full schema would duplicate the API spec.
 /** A custom field value as embedded in a task. */
 export interface CustomFieldValue extends AsanaRef {
+  resource_subtype?: string;
   type?: string;
   display_value?: string | null;
   enum_value?: AsanaRef | null;
@@ -175,7 +177,7 @@ function flattenCustomFields(task: AsanaObject): SearchTask {
   const flat: Record<string, string | null> = {};
   for (const field of custom_fields) {
     let value = field.display_value ?? null;
-    if (field.type === "enum" && field.enum_value) {
+    if ((field.resource_subtype ?? field.type) === "enum" && field.enum_value) {
       value = `${field.display_value} (${field.enum_value.gid})`;
     }
     flat[`${field.name} (${field.gid})`] = value;
@@ -351,7 +353,7 @@ export class AsanaClientWrapper {
     return this.cached(
       cacheKey("getUsersForWorkspace", [workspaceGid, opts]),
       TTL.REFERENCE,
-      () => this.list(`/workspaces/${workspaceGid}/users`, opts),
+      () => this.list("/users", { ...opts, workspace: workspaceGid }),
     );
   }
 
@@ -507,12 +509,36 @@ export class AsanaClientWrapper {
     return this.send("POST", "/tasks", payload);
   }
 
-  updateTask(taskId: string, data: Payload): Promise<AsanaObject> {
-    return this.send("PUT", `/tasks/${taskId}`, {
-      ...data,
-      resource_subtype: data.resource_subtype || undefined,
-      custom_fields: data.custom_fields || undefined,
-    });
+  async updateTask(taskId: string, data: Payload): Promise<AsanaObject> {
+    const { followers, ...fields } = data;
+    const hasChanges = Object.keys(fields).length > 0;
+    if (hasChanges) {
+      const updated = await this.send("PUT", `/tasks/${taskId}`, fields);
+      if (!followers?.length) return updated;
+    } else if (!followers?.length) {
+      throw new Error("Provide a task change or followers to add");
+    }
+    try {
+      const task = await this.changeFollowers(
+        "tasks",
+        taskId,
+        "add",
+        followers,
+      );
+      if (task?.gid) return task;
+    } catch (error) {
+      if (!hasChanges) throw error;
+      throw new Error(
+        `Task ${taskId} was updated but adding followers failed. ${formatError(error)}`,
+      );
+    }
+    try {
+      return await this.getTask(taskId);
+    } catch (error) {
+      throw new Error(
+        `Followers were added to task ${taskId} but reading it back failed. ${formatError(error)}`,
+      );
+    }
   }
 
   deleteTask(taskId: string): Promise<AsanaObject> {
@@ -714,7 +740,7 @@ export class AsanaClientWrapper {
       limit: PAGE_LIMIT,
       opt_fields:
         opts.opt_fields ||
-        "custom_field,custom_field.name,custom_field.gid,custom_field.resource_type,custom_field.type,custom_field.description,custom_field.enum_options,custom_field.enum_options.name,custom_field.enum_options.gid,custom_field.enum_options.enabled",
+        "custom_field,custom_field.name,custom_field.gid,custom_field.resource_type,custom_field.resource_subtype,custom_field.description,custom_field.enum_options,custom_field.enum_options.name,custom_field.enum_options.gid,custom_field.enum_options.enabled",
     };
     try {
       // Failures are never cached, so the `[]` fallback applies to this call only.
@@ -782,26 +808,38 @@ export class AsanaClientWrapper {
     return this.send("POST", `/sections/${sectionGid}/addTask`, data);
   }
 
-  getProjectStatus(
+  async getProjectStatus(
     statusId: string,
     opts: WrapperOpts = {},
   ): Promise<AsanaObject> {
-    return this.get(`/project_statuses/${statusId}`, opts);
+    return withLegacyColor(
+      await this.getStatusUpdate(statusId, statusOptions(opts)),
+    );
   }
 
-  getProjectStatusesForProject(
+  async getProjectStatusesForProject(
     projectId: string,
     opts: WrapperOpts = {},
   ): Promise<Paginated> {
-    return this.list(`/projects/${projectId}/project_statuses`, opts);
+    const page = await this.getStatusUpdates(projectId, statusOptions(opts));
+    return { ...page, data: page.data.map(withLegacyColor) };
   }
 
-  createProjectStatus(projectId: string, data: Payload): Promise<AsanaObject> {
-    return this.send("POST", `/projects/${projectId}/project_statuses`, data);
+  async createProjectStatus(
+    projectId: string,
+    data: Payload,
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    return withLegacyColor(
+      await this.createStatusUpdate(
+        { ...data, parent: projectId },
+        statusOptions(opts),
+      ),
+    );
   }
 
   deleteProjectStatus(statusId: string): Promise<AsanaObject> {
-    return this.remove(`/project_statuses/${statusId}`);
+    return this.deleteStatusUpdate(statusId);
   }
 
   // ---------------------------------------------------------------------------
@@ -900,7 +938,10 @@ export class AsanaClientWrapper {
     return this.get(`/goals/${goalGid}`, opts);
   }
 
-  getGoals(workspaceGid: string, opts: Query = {}): Promise<Paginated> {
+  getGoals(
+    workspaceGid: string | undefined,
+    opts: Query = {},
+  ): Promise<Paginated> {
     return this.list("/goals", { workspace: workspaceGid, ...opts });
   }
 

@@ -56,6 +56,7 @@ export const taskRelationshipTools: ToolEntry[] = [
         ),
       parent: z
         .string()
+        .nullable()
         .describe(
           "The GID of the new parent task, or `null` to remove the parent and make this a top-level task.",
         ),

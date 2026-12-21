@@ -10,6 +10,7 @@
 import { spawn } from "node:child_process";
 
 const FAKE_TOKEN = "1/1234567890:SMOKETESTSECRETVALUE";
+const entryPoint = process.argv[2] ?? "build/index.js";
 const TIMEOUT_MS = 20_000;
 
 function rpc(server, msg) {
@@ -28,7 +29,7 @@ const check = (label, cond, detail = "") => {
 
 async function probe({ label, env, expect }) {
   console.log(`\n[${label}]`);
-  const server = spawn("node", ["build/index.js"], {
+  const server = spawn(process.execPath, [entryPoint], {
     env: { ...process.env, ASANA_ACCESS_TOKEN: FAKE_TOKEN, ...env },
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -154,6 +155,14 @@ async function probe({ label, env, expect }) {
       "write tools are hidden in read-only mode",
       tools.every((t) => t.annotations?.readOnlyHint === true),
     );
+    for (const name of [
+      "delete_attachment",
+      "delete_custom_field",
+      "create_project_status",
+      "update_task",
+    ]) {
+      check(`${name} is hidden`, !names.includes(`asana_${name}`));
+    }
   }
 
   if (failures.length > 0 && stderr) {

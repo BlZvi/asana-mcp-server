@@ -20,7 +20,7 @@ export const projectSummaryPrompt: PromptEntry = {
       await Promise.all([
         client.getProject(projectId, {
           opt_fields:
-            "name,notes,owner,owner.name,color,archived,due_date,start_on,team,team.name",
+            "name,notes,owner,owner.name,color,archived,due_on,start_on,team,team.name",
         }),
         client.getProjectTaskCounts(projectId, {
           opt_fields:
@@ -106,7 +106,7 @@ export const projectSummaryPrompt: PromptEntry = {
 - **Name:** ${project.name}
 - **Owner:** ${project.owner?.name ?? "None"}
 - **Team:** ${project.team?.name ?? "None"}
-- **Status:** ${project.archived ? "Archived" : "Active"}${project.start_on ? `\n- **Start:** ${project.start_on}` : ""}${project.due_date ? `\n- **Due:** ${project.due_date}` : ""}
+- **Status:** ${project.archived ? "Archived" : "Active"}${project.start_on ? `\n- **Start:** ${project.start_on}` : ""}${project.due_on ? `\n- **Due:** ${project.due_on}` : ""}
 
 ## Task Progress
 - **Total:** ${total} tasks (${progress} complete)

@@ -8,7 +8,7 @@ export const customFieldTools: ToolEntry[] = [
     readOnly: true,
     name: "asana_get_custom_fields_for_workspace",
     description:
-      "List all custom field definitions in a workspace. Returns gid, name, type, and enum_options for each field. Use this to discover available custom fields and their GIDs before reading or writing custom field values on tasks.",
+      "List all custom field definitions in a workspace. Returns gid, name, resource_subtype, and enum_options for each field. Use this to discover available custom fields and their GIDs before reading or writing custom field values on tasks.",
     inputSchema: {
       workspace: z
         .string()
@@ -20,7 +20,7 @@ export const customFieldTools: ToolEntry[] = [
         .string()
         .optional()
         .describe(
-          "Comma-separated extra fields to include. Useful values: `gid,name,type,description,enum_options,is_global_to_workspace,precision,format`. Default fields: gid, resource_type, name.",
+          "Comma-separated extra fields to include. Useful values: `gid,name,resource_subtype,description,enum_options,is_global_to_workspace,precision,format`. Default fields: gid, resource_type, name.",
         ),
       limit: z.number().int().optional().describe("Results per page (1-100)."),
       offset: z
@@ -42,7 +42,7 @@ export const customFieldTools: ToolEntry[] = [
     readOnly: true,
     name: "asana_get_custom_field",
     description:
-      "Get full details for a custom field by GID. Returns name, type, description, enum_options (with gid, name, color, enabled), precision, and format. Use this to get enum option GIDs before setting custom field values on tasks.",
+      "Get full details for a custom field by GID. Returns name, resource_subtype, description, enum_options (with gid, name, color, enabled), precision, and format. Use this to get enum option GIDs before setting custom field values on tasks.",
     inputSchema: {
       custom_field_gid: z
         .string()
@@ -53,7 +53,7 @@ export const customFieldTools: ToolEntry[] = [
         .string()
         .optional()
         .describe(
-          "Comma-separated extra fields to include. Useful values: `gid,name,type,description,enum_options,is_global_to_workspace,precision,format,currency_code,custom_label`. Default fields: gid, resource_type, name, type.",
+          "Comma-separated extra fields to include. Useful values: `gid,name,resource_subtype,description,enum_options,is_global_to_workspace,precision,format,currency_code,custom_label`. Default fields: gid, resource_type, name, type.",
         ),
     },
     handler: async (client, { custom_field_gid, ...opts }) =>
@@ -104,23 +104,21 @@ export const customFieldTools: ToolEntry[] = [
         .string()
         .optional()
         .describe("For `number` fields with `custom` format: the label text."),
-      is_global_to_workspace: z
-        .boolean()
-        .optional()
-        .describe(
-          "Set to true to make this field available across all projects in the workspace.",
-        ),
       opt_fields: z
         .string()
         .optional()
         .describe(
-          "Comma-separated fields to include in the response. Useful values: `gid,name,type,description,enum_options`.",
+          "Comma-separated fields to include in the response. Useful values: `gid,name,resource_subtype,description,enum_options`.",
         ),
     },
-    handler: async (client, { workspace, opt_fields, ...data }) =>
+    handler: async (client, { workspace, type, opt_fields, ...data }) =>
       jsonResponse(
         await client.createCustomField(
-          { ...data, workspace: resolveWorkspace(workspace) },
+          {
+            ...data,
+            resource_subtype: type,
+            workspace: resolveWorkspace(workspace),
+          },
           { opt_fields },
         ),
       ),
@@ -164,7 +162,7 @@ export const customFieldTools: ToolEntry[] = [
         .string()
         .optional()
         .describe(
-          "Comma-separated fields to include in the response. Useful values: `gid,name,type,description,enum_options`.",
+          "Comma-separated fields to include in the response. Useful values: `gid,name,resource_subtype,description,enum_options`.",
         ),
     },
     handler: async (client, { custom_field_gid, opt_fields, ...data }) =>
@@ -176,7 +174,7 @@ export const customFieldTools: ToolEntry[] = [
     readOnly: false,
     name: "asana_delete_custom_field",
     description:
-      "Permanently delete a custom field from the workspace. This removes the field from all tasks and projects. Locked fields can only be deleted by the user who locked them. Returns an empty object `{}` on success.",
+      "Permanently delete a custom field from the workspace. This removes the field from all tasks and projects. Locked fields can only be deleted by the user who locked them. Confirms deletion on success.",
     inputSchema: {
       custom_field_gid: z
         .string()

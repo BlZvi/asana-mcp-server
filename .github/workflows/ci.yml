@@ -186,10 +186,4 @@ jobs:
           mkdir -p /tmp/install-test && cd /tmp/install-test
           npm init -y >/dev/null 2>&1
           npm install "$GITHUB_WORKSPACE/$TARBALL" --silent
-          if ! ASANA_ACCESS_TOKEN=fake timeout 20s \
-              node node_modules/@blzvi/asana-mcp-server/build/index.js < /dev/null 2>&1 \
-              | grep -q "Asana MCP Server running on stdio"; then
-            echo "::error::Packed server failed to start"
-            exit 1
-          fi
-          echo "Packed tarball starts correctly."
+          node "$GITHUB_WORKSPACE/scripts/smoke.mjs" "$PWD/node_modules/@blzvi/asana-mcp-server/build/index.js"

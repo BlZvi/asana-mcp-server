@@ -22,7 +22,7 @@ function serverInstructions(): string {
     "- Always pass opt_fields with only the fields you need; responses are much smaller and faster.",
     "- Read many known tasks with asana_get_multiple_tasks_by_gid (up to 25) instead of repeated asana_get_task.",
     "- For a person's own task list use asana_get_my_tasks; for IDs like ENG-123 use asana_get_task_by_custom_id.",
-    "- Post and read status on projects, portfolios and goals with the asana_*_status_update tools; the project_status tools are deprecated.",
+    "- Use asana_*_status_update tools for projects, portfolios and goals. Project-specific status tools also accept legacy health colors.",
     "- asana_search_tasks returns at most 100 results without pagination. For complete counts over a date range use the analytics tools (asana_get_user_activity, asana_get_velocity, asana_get_project_flow_metrics), which report their own coverage.",
     "- Before any bulk or destructive write, show the user the exact changes and wait for confirmation.",
     defaultWorkspaceGid

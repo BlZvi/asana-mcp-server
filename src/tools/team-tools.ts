@@ -29,7 +29,7 @@ export const teamTools: ToolEntry[] = [
     readOnly: true,
     name: "asana_get_teams_for_workspace",
     description:
-      "List all teams in a workspace. Returns gid and name for each team. Use this to find a team GID before calling asana_create_project — most organization workspaces require a team. Supports pagination.",
+      "List all teams in a workspace. Returns gid and name for each team. Use this to find a team GID when you want to associate a project with a team. Supports pagination.",
     inputSchema: {
       workspace: z
         .string()

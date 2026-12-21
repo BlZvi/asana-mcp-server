@@ -32,7 +32,7 @@ export const projectOnboardingPrompt: PromptEntry = {
     ] = await Promise.all([
       client.getProject(projectId, {
         opt_fields:
-          "name,notes,owner,owner.name,team,team.name,due_date,start_on",
+          "name,notes,owner,owner.name,team,team.name,due_on,start_on",
       }),
       client.getProjectTaskCounts(projectId, {
         opt_fields:
@@ -133,7 +133,7 @@ Tailor the brief for a **${personRole}** — focus on what's most relevant to th
 ## Project: ${project.name}
 - **Owner:** ${project.owner?.name ?? "None"} | **Team:** ${project.team?.name ?? "None"}
 - **Progress:** ${progress} complete (${completed}/${total} tasks)
-- **Timeline:** ${project.start_on ? `${project.start_on} → ` : ""}${project.due_date ?? "No end date"}
+- **Timeline:** ${project.start_on ? `${project.start_on} → ` : ""}${project.due_on ?? "No end date"}
 - **Overdue tasks:** ${overdue.length} | **Incomplete milestones:** ${taskCounts.num_incomplete_milestones ?? 0}
 
 ## Project Description

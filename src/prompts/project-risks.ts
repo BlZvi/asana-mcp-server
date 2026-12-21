@@ -22,7 +22,7 @@ export const projectRisksPrompt: PromptEntry = {
 
     const [project, taskCounts, { data: tasks }] = await Promise.all([
       client.getProject(projectId, {
-        opt_fields: "name,due_date,start_on,owner,owner.name,archived",
+        opt_fields: "name,due_on,start_on,owner,owner.name,archived",
       }),
       client.getProjectTaskCounts(projectId, {
         opt_fields:
@@ -65,9 +65,9 @@ export const projectRisksPrompt: PromptEntry = {
     const progress =
       total > 0 ? `${Math.round((completed / total) * 100)}%` : "N/A";
 
-    const daysToDeadline = project.due_date
+    const daysToDeadline = project.due_on
       ? Math.round(
-          (new Date(project.due_date).getTime() - new Date(today).getTime()) /
+          (new Date(project.due_on).getTime() - new Date(today).getTime()) /
             (1000 * 60 * 60 * 24),
         )
       : null;
@@ -104,10 +104,10 @@ ${formatShortList(overdue)}`,
 ${formatShortList(milestonesAtRisk)}`,
       );
     }
-    if (project.due_date && daysToDeadline !== null && daysToDeadline <= 14) {
+    if (project.due_on && daysToDeadline !== null && daysToDeadline <= 14) {
       riskSignals.push(
         `### Project Deadline Imminent — HIGH RISK
-    Project due in ${daysToDeadline} day${daysToDeadline !== 1 ? "s" : ""} (${project.due_date}) with ${progress} complete`,
+    Project due in ${daysToDeadline} day${daysToDeadline !== 1 ? "s" : ""} (${project.due_on}) with ${progress} complete`,
       );
     }
     if (unassigned.length > 0) {
@@ -143,7 +143,7 @@ ${formatShortList(noDescription)}`,
 
 ## Project: ${project.name}
 - **Progress:** ${progress} complete (${completed}/${total} tasks)
-- **Deadline:** ${project.due_date ? `${project.due_date} (${daysToDeadline !== null ? (daysToDeadline >= 0 ? `${daysToDeadline} days away` : `${Math.abs(daysToDeadline)} days overdue`) : ""})` : "None set"}
+- **Deadline:** ${project.due_on ? `${project.due_on} (${daysToDeadline !== null ? (daysToDeadline >= 0 ? `${daysToDeadline} days away` : `${Math.abs(daysToDeadline)} days overdue`) : ""})` : "None set"}
 - **Incomplete milestones:** ${taskCounts.num_incomplete_milestones ?? 0} of ${taskCounts.num_milestones ?? 0}
 
 ## Risk Signals

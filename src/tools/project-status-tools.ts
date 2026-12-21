@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { projectStatusTypes, statusByColor } from "../project-status.js";
 import { jsonResponse } from "./helpers.js";
 import type { ToolEntry } from "./types.js";
 
@@ -6,7 +7,7 @@ export const projectStatusTools: ToolEntry[] = [
   {
     name: "asana_get_project_status",
     description:
-      "DEPRECATED by Asana: prefer the asana_*_status_update tools. Get a single project status update by its GID. Returns the status object including text, color (green/yellow/red), title, author, and created_at.",
+      "Get a project status update by GID. Use opt_fields to request status_type, text, title, author.name and created_at. Legacy color selections are supported.",
     readOnly: true,
     inputSchema: {
       project_status_gid: z
@@ -27,7 +28,7 @@ export const projectStatusTools: ToolEntry[] = [
   {
     name: "asana_get_project_statuses",
     description:
-      "DEPRECATED by Asana: prefer the asana_*_status_update tools. List all status updates for a project, ordered newest first. Status updates are the periodic health check-ins (green/yellow/red) visible in the project's status tab. Returns an array of status objects.",
+      "List project status updates, newest first. Request status_type for the health of the project. Returns a page of updates.",
     readOnly: true,
     inputSchema: {
       project_gid: z
@@ -63,7 +64,7 @@ export const projectStatusTools: ToolEntry[] = [
   {
     name: "asana_create_project_status",
     description:
-      "DEPRECATED by Asana: prefer the asana_*_status_update tools. Create a new status update for a project (the health check-in shown in the project's status tab). Returns the created status object. Use `color` to visually signal project health.",
+      "Publish a project status update to followers. Supply either status_type or a legacy color. Returns the created update.",
     readOnly: false,
     inputSchema: {
       project_gid: z
@@ -72,11 +73,15 @@ export const projectStatusTools: ToolEntry[] = [
           "The GID of the project (numeric string, e.g. `'1234567890123'`).",
         ),
       text: z.string().describe("Plain-text content of the status update."),
+      status_type: z
+        .enum(projectStatusTypes)
+        .optional()
+        .describe("Project health. Required unless using color."),
       color: z
-        .enum(["green", "yellow", "red"])
+        .enum(["green", "yellow", "red", "blue", "complete"])
         .optional()
         .describe(
-          "Health indicator color: `green` = on track, `yellow` = at risk, `red` = off track.",
+          "Legacy health color. Green means on track, yellow at risk, red off track and blue on hold.",
         ),
       title: z
         .string()
@@ -95,13 +100,28 @@ export const projectStatusTools: ToolEntry[] = [
         .optional()
         .describe("Comma-separated fields to include in the response."),
     },
-    handler: async (client, { project_gid, ...statusData }) =>
-      jsonResponse(await client.createProjectStatus(project_gid, statusData)),
+    handler: async (
+      client,
+      { project_gid, opt_fields, status_type, color, ...data },
+    ) => {
+      if (Boolean(status_type) === Boolean(color)) {
+        throw new Error("Supply exactly one of status_type or color");
+      }
+      const type =
+        status_type ?? statusByColor[color as keyof typeof statusByColor];
+      return jsonResponse(
+        await client.createProjectStatus(
+          project_gid,
+          { ...data, status_type: type },
+          { opt_fields },
+        ),
+      );
+    },
   },
   {
     name: "asana_delete_project_status",
     description:
-      "DEPRECATED by Asana: prefer the asana_*_status_update tools. Permanently delete a project status update. This cannot be undone.",
+      "Permanently delete a project status update. This cannot be undone.",
     readOnly: false,
     inputSchema: {
       project_status_gid: z

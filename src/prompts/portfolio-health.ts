@@ -74,7 +74,7 @@ ${data.map((p: any) => `  - ${p.name} (\`${p.gid}\`)`).join("\n")}`,
 
     const { data: projects } = await client.getPortfolioItems(portfolioGid, {
       opt_fields:
-        "name,gid,permalink_url,archived,owner.name,due_date,current_status_update.status_type,current_status_update.title,current_status_update.text",
+        "name,gid,permalink_url,archived,owner.name,due_on,current_status_update.status_type,current_status_update.title,current_status_update.text",
     });
 
     const active = projects.filter((p: any) => !p.archived);
@@ -107,12 +107,12 @@ ${data.map((p: any) => `  - ${p.name} (\`${p.gid}\`)`).join("\n")}`,
         }
         const pct = total > 0 ? Math.round((completed / total) * 100) : null;
         const statusType = p.current_status_update?.status_type;
-        const overdueProject = p.due_date && p.due_date < today;
+        const overdueProject = p.due_on && p.due_on < today;
         return {
           name: p.name,
           url: p.permalink_url ?? null,
           owner: p.owner?.name ?? "Unowned",
-          due: p.due_date ?? null,
+          due: p.due_on ?? null,
           overdueProject,
           pct,
           total,

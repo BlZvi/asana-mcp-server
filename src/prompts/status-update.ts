@@ -26,7 +26,7 @@ export const statusUpdatePrompt: PromptEntry = {
       await Promise.all([
         client.getProject(projectId, {
           opt_fields:
-            "name,notes,owner,owner.name,due_date,start_on,team,team.name",
+            "name,notes,owner,owner.name,due_on,start_on,team,team.name",
         }),
         client.getProjectTaskCounts(projectId, {
           opt_fields:
@@ -102,7 +102,7 @@ export const statusUpdatePrompt: PromptEntry = {
 - **Overall health:** ${overallHealth}
 - **Progress:** ${progress} complete (${completed} of ${total} tasks)
 - **Overdue tasks:** ${overdueTasks.length}
-- **Incomplete milestones:** ${taskCounts.num_incomplete_milestones ?? 0} of ${taskCounts.num_milestones ?? 0}${project.due_date ? `\n- **Project due:** ${project.due_date}` : ""}
+- **Incomplete milestones:** ${taskCounts.num_incomplete_milestones ?? 0} of ${taskCounts.num_milestones ?? 0}${project.due_on ? `\n- **Project due:** ${project.due_on}` : ""}
 
 ## Recent Status Updates
 ${recentUpdatesSection}

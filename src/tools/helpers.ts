@@ -11,6 +11,7 @@ export const successResponse = (message: string): CallToolResult => ({
 export const xmlPreValidationErrorResponse = (
   validationErrors: string[],
 ): CallToolResult => ({
+  isError: true,
   content: [
     {
       type: "text",
@@ -25,6 +26,7 @@ export const xmlPreValidationErrorResponse = (
 });
 
 export const xmlValidButErrorResponse = (error: Error): CallToolResult => ({
+  isError: true,
   content: [
     {
       type: "text",

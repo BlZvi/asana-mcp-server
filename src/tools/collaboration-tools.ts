@@ -159,7 +159,7 @@ export const collaborationTools: ToolEntry[] = [
     readOnly: true,
     name: "asana_get_status_updates",
     description:
-      "List status updates posted on a project, portfolio or goal, newest first. Prefer this over asana_get_project_statuses, which Asana has deprecated and which covers projects only.",
+      "List status updates posted on a project, portfolio or goal, newest first. Use asana_get_project_statuses for legacy project color fields.",
     inputSchema: {
       parent: z
         .string()

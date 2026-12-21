@@ -124,7 +124,11 @@ Then use `node build/index.js` instead of `npx -y @blzvi/asana-mcp-server` in th
 
 ## 121 Tools
 
-Covers the core Asana work-management API: tasks, projects, sections, tags, custom fields, portfolios, goals and goal metrics, status updates, templates, duplication, followers, project members, dependencies, comments (create, edit, delete, react), attachments, time tracking, users and teams. That is 120 of the 271 endpoints in Asana's public OpenAPI spec, leaving out Asana's separate `tickets`/`releases`/`teamspaces` product API. What is not wrapped: enterprise administration (audit logs, org exports, roles, SCIM-style user management), webhooks and events, and newer resource-management APIs (budgets, rates, allocations, tables/records, OOO entries).
+Project status tools now use the same status updates API as portfolios and goals. Pass either `status_type` or a legacy `color` when publishing. Project teams are optional. Use `privacy_setting` and `due_on` in project field selections.
+
+Task updates add followers in a separate request. If the task changed and adding followers failed, retry only the follower addition. Pass `parent: null` to `asana_set_parent_for_task` to detach a subtask. Goal creation requires a `time_period` GID.
+
+Covers the core Asana work-management API: tasks, projects, sections, tags, custom fields, portfolios, goals and goal metrics, status updates, templates, duplication, followers, project members, dependencies, comments (create, edit, delete, react), attachments, time tracking, users and teams. What is not wrapped: enterprise administration (audit logs, org exports, roles, SCIM-style user management), webhooks and events, and newer resource-management APIs (budgets, rates, allocations, tables/records, OOO entries).
 
 On top of the raw API, 6 analytics tools compute what the API can't return directly: task lifecycles, flow metrics, per-person activity, velocity, comparable-task estimates, and code-reference matching.
 
@@ -358,7 +362,7 @@ What's coming next:
 | Tool | Description |
 |---|---|
 | `asana_search_projects` | Search for projects in a workspace by name using a regex pattern. |
-| `asana_get_project` | Get full details for a project by GID. |
+| `asana_get_project` | Get project details, including privacy_setting and due_on. |
 | `asana_get_project_task_counts` | Get task counts for a project broken down by completion status. |
 | `asana_get_project_sections` | List all sections in a project. |
 | `asana_create_project` ✎ | Create a new project in a workspace. |
@@ -368,14 +372,14 @@ What's coming next:
 </details>
 
 <details>
-<summary><strong>Project Statuses (deprecated by Asana)</strong> — 4 tools</summary>
+<summary><strong>Project Statuses</strong> — 4 tools</summary>
 
 | Tool | Description |
 |---|---|
-| `asana_get_project_status` | DEPRECATED by Asana: prefer the asana_*_status_update tools. |
-| `asana_get_project_statuses` | DEPRECATED by Asana: prefer the asana_*_status_update tools. |
-| `asana_create_project_status` ✎ | DEPRECATED by Asana: prefer the asana_*_status_update tools. |
-| `asana_delete_project_status` ✎ | DEPRECATED by Asana: prefer the asana_*_status_update tools. |
+| `asana_get_project_status` | Get a project status update by GID. |
+| `asana_get_project_statuses` | List project status updates, newest first. |
+| `asana_create_project_status` ✎ | Publish a project status update to followers. |
+| `asana_delete_project_status` ✎ | Permanently delete a project status update. |
 
 </details>
 
@@ -431,7 +435,7 @@ What's coming next:
 | Tool | Description |
 |---|---|
 | `asana_get_portfolio` | Get full details for a portfolio by GID. |
-| `asana_get_portfolios` | List portfolios in a workspace. |
+| `asana_get_portfolios` | List portfolios. |
 | `asana_create_portfolio` ✎ | Create a new portfolio in a workspace. |
 | `asana_update_portfolio` ✎ | Update the name, color, or public visibility of a portfolio. |
 | `asana_delete_portfolio` ✎ | Permanently delete a portfolio. |
@@ -506,7 +510,7 @@ What's coming next:
 | Tool | Description |
 |---|---|
 | `asana_get_user` | Get details for an Asana user by GID, email address, or `'me'` (current user). |
-| `asana_get_users_for_workspace` | List all users in a workspace. |
+| `asana_get_users_for_workspace` | List users in a workspace, paginated by user ID. |
 
 </details>
 

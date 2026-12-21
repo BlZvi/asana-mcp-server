@@ -18,7 +18,7 @@ const FALLBACK_TYPE = "number";
 const FALLBACK_NAME = "points";
 
 /** opt_fields kept minimal — we only ever need identity + type. */
-const CUSTOM_FIELD_OPT_FIELDS = "gid,name,type,resource_subtype";
+const CUSTOM_FIELD_OPT_FIELDS = "gid,name,resource_subtype";
 
 /**
  * Compile the configured name pattern. A user-supplied regex that fails to
@@ -39,7 +39,7 @@ function toPointsField(field: any): PointsField | null {
   return {
     gid,
     name: typeof field?.name === "string" ? field.name : FALLBACK_NAME,
-    type: typeof field?.type === "string" ? field.type : FALLBACK_TYPE,
+    type: field.resource_subtype ?? field.type ?? FALLBACK_TYPE,
   };
 }
 
@@ -128,7 +128,7 @@ export async function resolvePointsField(
     try {
       const settings = await client.getProjectCustomFieldSettings(projectGid, {
         opt_fields:
-          "custom_field,custom_field.gid,custom_field.name,custom_field.type",
+          "custom_field,custom_field.gid,custom_field.name,custom_field.resource_subtype",
       });
       const fields = (settings ?? [])
         .map((setting: any) => setting?.custom_field)

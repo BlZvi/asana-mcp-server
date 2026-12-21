@@ -3,6 +3,13 @@ import { resolveWorkspace } from "../config.js";
 import { jsonResponse, successResponse } from "./helpers.js";
 import type { ToolEntry } from "./types.js";
 
+const projectPrivacy = z
+  .enum(["public_to_workspace", "private", "private_to_team"])
+  .optional()
+  .describe(
+    "Use private for invite-only projects or public_to_workspace for workspace visibility. private_to_team is deprecated.",
+  );
+
 export const projectTools: ToolEntry[] = [
   {
     name: "asana_search_projects",
@@ -50,7 +57,7 @@ export const projectTools: ToolEntry[] = [
   {
     name: "asana_get_project",
     description:
-      "Get full details for a project by GID. Returns gid, name, archived, color, created_at, modified_at, default_view, due_on, start_on, notes, privacy_setting, public, team.gid, and workspace.gid by default.",
+      "Get project details, including privacy_setting and due_on. A project may have no associated team.",
     readOnly: true,
     inputSchema: {
       project_id: z
@@ -62,7 +69,7 @@ export const projectTools: ToolEntry[] = [
         .string()
         .optional()
         .describe(
-          "Comma-separated extra fields to include. Useful values: `team.name,workspace.name,current_status_update.status_type,members`. Default fields: gid, name, archived, color, created_at, modified_at, default_view, due_on, start_on, notes, privacy_setting, public, team.gid, workspace.gid.",
+          "Comma-separated extra fields to include. Useful values: `team.name,workspace.name,current_status_update,members`.",
         ),
     },
     handler: async (client, { project_id, ...opts }) =>
@@ -113,7 +120,7 @@ export const projectTools: ToolEntry[] = [
   {
     name: "asana_create_project",
     description:
-      "Create a new project in a workspace. In organization workspaces (most), a team GID is required. Returns the created project object.",
+      "Create a new project in a workspace. The associated team is optional, including in organizations. Returns the created project object.",
     readOnly: false,
     inputSchema: {
       workspace: z
@@ -127,7 +134,7 @@ export const projectTools: ToolEntry[] = [
         .string()
         .optional()
         .describe(
-          "The GID of the team to create the project under. Required for organization workspaces. Get team GIDs from asana_get_project's team.gid field on an existing project.",
+          "Optional team GID. To grant access to a team, use project memberships.",
         ),
       notes: z
         .string()
@@ -139,12 +146,7 @@ export const projectTools: ToolEntry[] = [
         .describe(
           "Color of the project. One of: dark-pink, dark-green, dark-blue, dark-red, dark-teal, dark-brown, dark-orange, dark-purple, dark-warm-gray, light-pink, light-green, light-blue, light-red, light-teal, light-brown, light-orange, light-purple, light-warm-gray.",
         ),
-      privacy_setting: z
-        .string()
-        .optional()
-        .describe(
-          "Privacy setting. One of: `public_to_workspace` (anyone in org can find it), `private_to_team` (only team members), `private` (invite-only).",
-        ),
+      privacy_setting: projectPrivacy,
       default_view: z
         .string()
         .optional()
@@ -203,10 +205,13 @@ export const projectTools: ToolEntry[] = [
         .boolean()
         .optional()
         .describe("Set to true to archive the project, false to unarchive."),
+      privacy_setting: projectPrivacy,
       public: z
         .boolean()
         .optional()
-        .describe("Whether the project is publicly visible in the workspace."),
+        .describe(
+          "Legacy alias for privacy_setting. True selects public_to_workspace, false selects private.",
+        ),
       default_view: z
         .string()
         .optional()
@@ -216,10 +221,19 @@ export const projectTools: ToolEntry[] = [
         .optional()
         .describe("Comma-separated fields to include in the response."),
     },
-    handler: async (client, { project_gid, opt_fields, ...data }) =>
-      jsonResponse(
+    handler: async (
+      client,
+      { project_gid, public: visible, opt_fields, ...data },
+    ) => {
+      if (visible !== undefined) {
+        if (data.privacy_setting)
+          throw new Error("Use either public or privacy_setting");
+        data.privacy_setting = visible ? "public_to_workspace" : "private";
+      }
+      return jsonResponse(
         await client.updateProject(project_gid, data, { opt_fields }),
-      ),
+      );
+    },
   },
   {
     name: "asana_delete_project",

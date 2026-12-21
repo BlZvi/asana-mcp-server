@@ -17,7 +17,7 @@ const GROUPS = [
   ["Task Relationships", ["task-relationship-tools"]],
   ["Collaboration, Status Updates & Templates", ["collaboration-tools"]],
   ["Projects", ["project-tools"]],
-  ["Project Statuses (deprecated by Asana)", ["project-status-tools"]],
+  ["Project Statuses", ["project-status-tools"]],
   ["Sections", ["section-tools"]],
   ["Tags", ["tag-tools"]],
   ["Custom Fields", ["custom-field-tools"]],

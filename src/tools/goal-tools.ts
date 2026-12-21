@@ -69,8 +69,18 @@ export const goalTools: ToolEntry[] = [
         )
         .optional(),
     },
-    handler: async (client, { workspace, ...opts }) =>
-      jsonResponse(await client.getGoals(resolveWorkspace(workspace), opts)),
+    handler: async (client, { workspace, ...opts }) => {
+      if (opts.team && opts.is_workspace_level)
+        throw new Error(
+          "A team cannot be combined with is_workspace_level=true",
+        );
+      return jsonResponse(
+        await client.getGoals(
+          opts.team ? undefined : resolveWorkspace(workspace),
+          opts,
+        ),
+      );
+    },
   },
   {
     readOnly: false,
@@ -87,10 +97,10 @@ export const goalTools: ToolEntry[] = [
       name: z.string().describe("Name of the goal."),
       time_period: z
         .string()
+        .min(1)
         .describe(
           "Required. GID of the time period this goal belongs to. Get valid GIDs from asana_get_time_periods.",
-        )
-        .optional(),
+        ),
       notes: z
         .string()
         .describe("Plain-text description of the goal.")
@@ -103,20 +113,6 @@ export const goalTools: ToolEntry[] = [
       start_on: z
         .string()
         .describe("Start date in YYYY-MM-DD format.")
-        .optional(),
-      status: z
-        .enum([
-          "green",
-          "yellow",
-          "red",
-          "achieved",
-          "partial",
-          "missed",
-          "dropped",
-        ])
-        .describe(
-          "Goal status. Valid values: `green`, `yellow`, `red`, `achieved`, `partial`, `missed`, `dropped`. Can only be set after a goal metric is configured.",
-        )
         .optional(),
       team: z
         .string()

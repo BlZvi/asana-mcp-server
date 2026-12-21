@@ -29,7 +29,7 @@ export const userTools: ToolEntry[] = [
     readOnly: true,
     name: "asana_get_users_for_workspace",
     description:
-      "List all users in a workspace. Returns gid, name, and email for each user. Use this to find a user's GID before assigning tasks or filtering by assignee. Supports pagination for large workspaces.",
+      "List users in a workspace, paginated by user ID. Request name,email in opt_fields for assignment lookups. Pass next_page.offset to continue.",
     inputSchema: {
       workspace: z
         .string()

@@ -56,7 +56,7 @@ export const attachmentTools: ToolEntry[] = [
     readOnly: false,
     name: "asana_delete_attachment",
     description:
-      "Delete an attachment from a task or project. Returns an empty object `{}` on success. This action is permanent. Get attachment GIDs from asana_get_attachments_for_object.",
+      "Delete an attachment from a task or project. Confirms deletion on success. This action is permanent. Get attachment GIDs from asana_get_attachments_for_object.",
     inputSchema: {
       attachment_gid: z
         .string()

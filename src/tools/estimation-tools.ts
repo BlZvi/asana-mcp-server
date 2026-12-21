@@ -188,7 +188,7 @@ export async function findComparables(
     try {
       const { data } = await client.getTasksForProject(scopeGid, {
         opt_fields:
-          "name,notes,completed,completed_at,permalink_url,assignee.name,tags.name,memberships.section.name,custom_fields.name,custom_fields.gid,custom_fields.type,custom_fields.number_value,custom_fields.display_value",
+          "name,notes,completed,completed_at,permalink_url,assignee.name,tags.name,memberships.section.name,custom_fields.name,custom_fields.gid,custom_fields.resource_subtype,custom_fields.number_value,custom_fields.display_value",
         limit: 100,
       });
       candidates = data;
@@ -405,7 +405,7 @@ export async function computeVelocity(
         {
           ...baseOpts,
           opt_fields:
-            "name,completed_at,custom_fields.name,custom_fields.gid,custom_fields.type,custom_fields.number_value,custom_fields.display_value",
+            "name,completed_at,custom_fields.name,custom_fields.gid,custom_fields.resource_subtype,custom_fields.number_value,custom_fields.display_value",
         },
         { field: "completed_on", from: w.from, to: w.to },
       );

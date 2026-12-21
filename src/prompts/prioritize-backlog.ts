@@ -26,7 +26,7 @@ export const prioritizeBacklogPrompt: PromptEntry = {
 
     const [project, { data: sections }, { data: tasks }] = await Promise.all([
       client.getProject(projectId, {
-        opt_fields: "name,due_date",
+        opt_fields: "name,due_on",
       }),
       client.getProjectSections(projectId, {
         opt_fields: "name",
@@ -104,7 +104,7 @@ export const prioritizeBacklogPrompt: PromptEntry = {
           role: "user",
           content: {
             type: "text",
-            text: `Help me prioritize this project backlog. All data is pre-fetched — do not call any additional tools.\n\n## Project: ${project.name}${project.due_date ? ` · Due: ${project.due_date}` : ""}\n- **Total incomplete tasks:** ${incompleteTasks.length}\n- **Overdue:** ${overdue.length}\n- **No due date:** ${noDueDate.length}\n- **Unassigned:** ${noAssignee.length}\n${focus ? `- **Prioritization focus:** ${focus}` : ""}\n\n## Backlog by Section\n${sectionList || "  No tasks found"}\n\n---\nHelp prioritize this backlog using the following approach:\n\n1. **Ask 2–3 targeted questions** to understand what matters most right now — business value, deadlines, dependencies, team capacity. Skip questions where the answer is obvious from the data.\n\n2. **Once you have enough context**, produce a prioritized list:\n   - **P1 — Do this sprint / this week** (must-do, high impact or blocking)\n   - **P2 — Do next** (important but not urgent)\n   - **P3 — Backlog** (lower priority, do when capacity allows)\n   - **P4 — Consider dropping** (low value or stale)\n\n3. **Flag** tasks that need more information before they can be prioritized.\n\nBe specific — avoid "it depends" without following up with what it depends on.`,
+            text: `Help me prioritize this project backlog. All data is pre-fetched — do not call any additional tools.\n\n## Project: ${project.name}${project.due_on ? ` · Due: ${project.due_on}` : ""}\n- **Total incomplete tasks:** ${incompleteTasks.length}\n- **Overdue:** ${overdue.length}\n- **No due date:** ${noDueDate.length}\n- **Unassigned:** ${noAssignee.length}\n${focus ? `- **Prioritization focus:** ${focus}` : ""}\n\n## Backlog by Section\n${sectionList || "  No tasks found"}\n\n---\nHelp prioritize this backlog using the following approach:\n\n1. **Ask 2–3 targeted questions** to understand what matters most right now — business value, deadlines, dependencies, team capacity. Skip questions where the answer is obvious from the data.\n\n2. **Once you have enough context**, produce a prioritized list:\n   - **P1 — Do this sprint / this week** (must-do, high impact or blocking)\n   - **P2 — Do next** (important but not urgent)\n   - **P3 — Backlog** (lower priority, do when capacity allows)\n   - **P4 — Consider dropping** (low value or stale)\n\n3. **Flag** tasks that need more information before they can be prioritized.\n\nBe specific — avoid "it depends" without following up with what it depends on.`,
           },
         },
       ],

@@ -29,7 +29,7 @@ export const portfolioTools: ToolEntry[] = [
     readOnly: true,
     name: "asana_get_portfolios",
     description:
-      "List portfolios in a workspace. IMPORTANT: The `owner` parameter is required by the Asana API — omitting it returns a Bad Request error. Use `owner: 'me'` to list your own portfolios. Returns an array of portfolio objects.",
+      "List portfolios. Personal tokens and OAuth default to the current user. Service accounts can list the entire workspace when owner is omitted.",
     inputSchema: {
       workspace: z
         .string()
@@ -40,7 +40,7 @@ export const portfolioTools: ToolEntry[] = [
       owner: z
         .string()
         .describe(
-          "Required. The user whose portfolios to list. Use `'me'` for the current user, or a user GID. The Asana API returns an error if this is omitted.",
+          "Use 'me' for your own portfolios. Only a service account can select another owner's GID.",
         )
         .optional(),
       limit: z.number().describe("Results per page (1-100).").optional(),

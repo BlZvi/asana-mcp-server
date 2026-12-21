@@ -50,7 +50,7 @@ async function readProjectResource(
   const [project, sections, customFieldSettings] = await Promise.all([
     client.getProject(projectGid, {
       opt_fields:
-        "name,gid,resource_type,created_at,modified_at,archived,public,notes,color,default_view,due_date,due_on,start_on,workspace,team",
+        "name,gid,resource_type,created_at,modified_at,archived,privacy_setting,notes,color,default_view,due_on,start_on,workspace,team,current_status_update",
     }),
     client
       .getProjectSections(projectGid, { opt_fields: "name,gid,created_at" })
@@ -64,7 +64,7 @@ async function readProjectResource(
       }),
     client.getProjectCustomFieldSettings(projectGid, {
       opt_fields:
-        "custom_field.name,custom_field.gid,custom_field.resource_type,custom_field.type,custom_field.description,custom_field.enum_options,custom_field.enum_options.gid,custom_field.enum_options.name,custom_field.enum_options.enabled,custom_field.precision,custom_field.format",
+        "custom_field.name,custom_field.gid,custom_field.resource_type,custom_field.resource_subtype,custom_field.description,custom_field.enum_options,custom_field.enum_options.gid,custom_field.enum_options.name,custom_field.enum_options.enabled,custom_field.precision,custom_field.format",
     }),
   ]);
 
@@ -80,10 +80,10 @@ async function readProjectResource(
         gid: field.gid ?? null,
         name: field.name ?? null,
         type: field.resource_type ?? null,
-        field_type: field.type ?? null,
+        field_type: field.resource_subtype ?? field.type ?? null,
         description: field.description ?? null,
       };
-      switch (field.type) {
+      switch (fieldData.field_type) {
         case "enum":
         case "multi_enum":
           if (Array.isArray(field.enum_options)) {
@@ -115,11 +115,15 @@ async function readProjectResource(
             created_at: project.created_at ?? null,
             modified_at: project.modified_at ?? null,
             archived: project.archived ?? false,
-            public: project.public ?? false,
+            privacy_setting: project.privacy_setting ?? null,
+            public: project.privacy_setting
+              ? project.privacy_setting === "public_to_workspace"
+              : (project.public ?? false),
+            current_status_update: project.current_status_update ?? null,
             notes: project.notes ?? null,
             color: project.color ?? null,
             default_view: project.default_view ?? null,
-            due_date: project.due_date ?? null,
+            due_date: project.due_on ?? project.due_date ?? null,
             due_on: project.due_on ?? null,
             start_on: project.start_on ?? null,
             workspace: project.workspace
@@ -158,7 +162,7 @@ async function readTaskResource(
   const [task, subtasks, comments] = await Promise.all([
     client.getTask(taskGid, {
       opt_fields:
-        "name,gid,notes,completed,completed_at,created_at,modified_at,assignee,assignee.name,due_on,due_at,start_on,projects,projects.name,projects.gid,tags,tags.name,tags.gid,parent,parent.name,parent.gid,custom_fields,custom_fields.name,custom_fields.gid,custom_fields.type,custom_fields.display_value,custom_fields.enum_value,custom_fields.enum_value.name,resource_type",
+        "name,gid,notes,completed,completed_at,created_at,modified_at,assignee,assignee.name,due_on,due_at,start_on,projects,projects.name,projects.gid,tags,tags.name,tags.gid,parent,parent.name,parent.gid,custom_fields,custom_fields.name,custom_fields.gid,custom_fields.resource_subtype,custom_fields.display_value,custom_fields.enum_value,custom_fields.enum_value.name,resource_type",
     }),
     client
       .getSubtasksForTask(taskGid, {
@@ -224,7 +228,7 @@ async function readTaskResource(
               .map((f: any) => ({
                 gid: f.gid ?? null,
                 name: f.name ?? null,
-                type: f.type ?? null,
+                type: f.resource_subtype ?? f.type ?? null,
                 display_value: f.display_value ?? null,
               })),
             subtasks: subtasks.map((s: any) => ({
