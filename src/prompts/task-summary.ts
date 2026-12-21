@@ -1,12 +1,13 @@
 import { z } from "zod";
 import type { AsanaClientWrapper } from "../asana-client-wrapper.js";
+import { formatComments } from "./task-comments.js";
 import type { PromptEntry } from "./types.js";
 import { todayISO } from "./types.js";
 
 export const taskSummaryPrompt: PromptEntry = {
   name: "task-summary",
   description:
-    "Get a comprehensive summary and status update for an Asana task. Pre-fetches task details, custom fields, and all comments — no additional tool calls required.",
+    "Summarize task details, custom fields and up to 100 recent comments, including threaded replies.",
   readOnly: true,
   argsSchema: {
     task_id: z.string().describe("The GID of the task to summarize"),
@@ -17,17 +18,17 @@ export const taskSummaryPrompt: PromptEntry = {
       throw new Error("Task ID is required");
     }
 
-    const [task, { data: stories }] = await Promise.all([
+    const [task, comments] = await Promise.all([
       client.getTask(taskId, {
         opt_fields:
-          "name,notes,completed,assignee,assignee.name,due_on,projects,projects.name,tags,tags.name,num_subtasks,custom_fields,custom_fields.name,custom_fields.display_value",
+          "name,notes,completed,assignee,assignee.name,due_on,projects,projects.name,tags,tags.name,num_subtasks,custom_fields,custom_fields.name,custom_fields.display_value,custom_type_status_option.name",
       }),
-      client.getStoriesForTask(taskId, {
-        opt_fields: "text,created_at,created_by,created_by.name,type",
-      }),
+      client.getRecentTaskComments(taskId, 100),
     ]);
 
-    const statusLine = task.completed ? "Completed" : "In Progress";
+    const statusLine =
+      task.custom_type_status_option?.name ??
+      (task.completed ? "Completed" : "In Progress");
     const assigneeLine = task.assignee?.name ?? "Unassigned";
     const dueLine = task.due_on
       ? `${task.due_on}${!task.completed && task.due_on < todayISO() ? " (OVERDUE)" : ""}`
@@ -43,20 +44,6 @@ export const taskSummaryPrompt: PromptEntry = {
         ?.filter((f) => f.display_value != null)
         .map((f) => `  ${f.name}: ${f.display_value}`)
         .join("\n") || "  None";
-
-    // Only include comment stories, not system events
-    const commentStories = stories.filter(
-      (s: { type: string }) => s.type === "comment",
-    );
-    const activitySection =
-      commentStories.length > 0
-        ? commentStories
-            .map(
-              (s) =>
-                `  [${new Date(s.created_at).toLocaleString()}] ${s.created_by?.name ?? "Unknown"}: ${s.text}`,
-            )
-            .join("\n\n")
-        : "  No comments";
 
     return {
       messages: [
@@ -81,8 +68,8 @@ ${task.notes || "No notes"}
 ## Custom Fields
 ${customFieldsSection}
 
-## Comments (${commentStories.length})
-${activitySection}
+## Recent Comments (${comments.length})
+${formatComments(comments, taskId)}
 
 ---
 Structure your response as follows:

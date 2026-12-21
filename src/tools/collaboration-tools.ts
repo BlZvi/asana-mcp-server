@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { resolveWorkspace } from "../config.js";
 import { jsonResponse } from "./helpers.js";
+import { projectSearchFields } from "./project-tools.js";
+import { rollupProgress } from "./rollup-tools.js";
 import type { ToolEntry } from "./types.js";
 
 /** Users accepted wherever Asana takes a person: GID, email, or `me`. */
@@ -349,10 +351,19 @@ export const collaborationTools: ToolEntry[] = [
     readOnly: true,
     name: "asana_get_job",
     description:
-      "Check an asynchronous job started by duplicate or template tools. `status` is `not_started`, `in_progress`, `succeeded` or `failed`; `new_project` / `new_task` identify the result.",
+      "Check an asynchronous date rollup, duplication or template job. Check status for completion or failure. Rollup progress shows updated_tasks and total_tasks.",
     inputSchema: {
       job_gid: z.string().describe("GID of the job."),
-      opt_fields: optFields("`status,new_project.name,new_task.name`"),
+      opt_fields: z
+        .string()
+        .optional()
+        .default(
+          rollupProgress +
+            ",new_project.name,new_task.name,new_project_template.name,new_portfolio.name",
+        )
+        .describe(
+          "Comma-separated job fields. Defaults to status, rollup progress and newly created resources.",
+        ),
     },
     handler: async (client, { job_gid, opt_fields }) =>
       jsonResponse(await client.getJob(job_gid, { opt_fields })),
@@ -553,60 +564,11 @@ export const collaborationTools: ToolEntry[] = [
     readOnly: true,
     name: "asana_search_projects_advanced",
     description:
-      "Full-text project search with filters (owner, members, team, portfolio, completion), sorted by relevance or date. Requires a paid Asana plan; on free workspaces use asana_search_projects (name regex) instead.",
-    inputSchema: {
-      text: z.string().optional().describe("Full-text match on project name."),
-      workspace: z
-        .string()
-        .optional()
-        .describe(
-          "Workspace GID. Can be omitted if ASANA_DEFAULT_WORKSPACE_GID is set.",
-        ),
-      owner_any: z
-        .string()
-        .optional()
-        .describe("Comma-separated owners (GID, email or `me`)."),
-      members_any: z
-        .string()
-        .optional()
-        .describe("Comma-separated members (GID, email or `me`)."),
-      teams_any: z.string().optional().describe("Comma-separated team GIDs."),
-      portfolios_any: z
-        .string()
-        .optional()
-        .describe("Comma-separated portfolio GIDs."),
-      completed: z
-        .boolean()
-        .optional()
-        .describe("Filter on project completion."),
-      sort_by: z
-        .enum([
-          "relevance",
-          "modified_at",
-          "created_at",
-          "due_date",
-          "completed_at",
-        ])
-        .optional()
-        .describe("Sort order. Default `modified_at`."),
-      sort_ascending: z.boolean().optional().describe("Default false."),
-      limit: z.number().optional().describe("Max results (1-100)."),
-      opt_fields: optFields(
-        "`name,owner.name,team.name,due_on,current_status_update.status_type,permalink_url`",
-      ),
-    },
-    handler: async (
-      client,
-      { workspace, owner_any, members_any, teams_any, portfolios_any, ...rest },
-    ) =>
+      "Search projects by text, dates, custom fields, owner, members, team, portfolio or completion. Returns a page of up to 100 hits without a cursor. Requires a paid plan. For local name matching use asana_search_projects.",
+    inputSchema: projectSearchFields,
+    handler: async (client, { workspace, ...opts }) =>
       jsonResponse(
-        await client.searchProjectsAdvanced(resolveWorkspace(workspace), {
-          ...rest,
-          "owner.any": owner_any,
-          "members.any": members_any,
-          "teams.any": teams_any,
-          "portfolios.any": portfolios_any,
-        }),
+        await client.searchProjectsAdvanced(resolveWorkspace(workspace), opts),
       ),
   },
 ];

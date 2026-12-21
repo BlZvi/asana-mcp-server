@@ -2,7 +2,7 @@
 
 Give your AI assistant full access to Asana. Create tasks, manage projects, analyze delivery flow, estimate work from history — all through natural language.
 
-**121 tools** | **35 slash commands** | **8 agent skills** | **One-command Claude Code plugin** | **Autocomplete** | **Browsable resources** | Full read + write coverage
+**124 tools** | **35 slash commands** | **8 agent skills** | **One-command Claude Code plugin** | **Autocomplete** | **Browsable resources** | Full read + write coverage
 
 ## What can you do with this?
 
@@ -122,7 +122,7 @@ npm install
 
 Then use `node build/index.js` instead of `npx -y @blzvi/asana-mcp-server` in the examples above.
 
-## 121 Tools
+## 124 Tools
 
 Project status tools now use the same status updates API as portfolios and goals. Pass either `status_type` or a legacy `color` when publishing. Project teams are optional. Use `privacy_setting` and `due_on` in project field selections.
 
@@ -133,6 +133,14 @@ Covers the core Asana work-management API: tasks, projects, sections, tags, cust
 On top of the raw API, 6 analytics tools compute what the API can't return directly: task lifecycles, flow metrics, per-person activity, velocity, comparable-task estimates, and code-reference matching.
 
 The [full tool reference](#full-tool-reference) is generated from the code (`npm run docs`), so it is always exact.
+
+### Working with the new Asana features
+
+- **Project search.** Use `text` or filters such as `teams_any`, `owner_any`, `completed`, `due_on_before` and `custom_fields`. Native search returns up to 100 results without a cursor. If Asana returns HTTP 402 for plain text alone, the server searches names locally by literal substring. Filtered or sorted searches propagate the error. Use `name_pattern` separately for a case-insensitive regex across pages, optionally with `archived`.
+- **Threaded replies.** Call `asana_get_task_stories` with `resource_subtype: "comment_added"` and `opt_fields: "text,comment_gid,anchor_gid"`. For a top-level comment, `anchor_gid` is the task GID. Pass its `comment_gid` as `parent_comment` on `asana_create_task_story`. The story's own `gid` identifies a different object. Legacy comments can lack a `comment_gid`.
+- **Time tracking.** Use `entered_on_start_date` and `entered_on_end_date` for an inclusive range. Set `assignee` for the person who worked and `attributable_to` for the project. Logging for someone else requires reviewer or admin access. Writing `description`, `billable_status` or `categories` requires Timesheets and Budgets. Supply one category GID in an array, or `[]` to clear it.
+- **Custom types.** Look up types and status options by project or workspace with `asana_get_custom_types`. For task search, pass both `custom_type` and `custom_type_status_option` GIDs. Creating a task or subtask with a custom type sets `resource_subtype` to `custom`. On an existing custom task, you can update the status alone.
+- **Date rollups.** Request `has_subtasks_date_mismatch` in `asana_get_task` to inspect the latest computed state. A rollup **changes parent dates** to cover descendants. Choose the task tree or the entire project explicitly. Check the returned job GID with `asana_get_job` until it succeeds or fails. Read-only mode allows job checks and hides both rollup tools.
 
 ## 35 Slash Commands
 
@@ -277,7 +285,7 @@ What's coming next:
 ## Full Tool Reference
 
 <!-- tools:start -->
-121 tools. ✎ = writes to Asana (hidden in read-only mode).
+124 tools. ✎ = writes to Asana (hidden in read-only mode).
 
 <details>
 <summary><strong>History, Flow & Analytics</strong> — 6 tools</summary>
@@ -345,14 +353,14 @@ What's coming next:
 | `asana_delete_status_update` ✎ | Permanently delete a status update. |
 | `asana_duplicate_task` ✎ | Copy a task, optionally with its subtasks, notes, assignee, dates, attachments, tags, followers, projects, dependencies or parent. |
 | `asana_duplicate_project` ✎ | Copy a project with all its tasks, views and rules. |
-| `asana_get_job` | Check an asynchronous job started by duplicate or template tools. |
+| `asana_get_job` | Check an asynchronous date rollup, duplication or template job. |
 | `asana_get_project_templates` | List project templates in a workspace or team. |
 | `asana_instantiate_project_template` ✎ | Create a new project from a project template. |
 | `asana_get_task_templates` | List task templates available in a project. |
 | `asana_instantiate_task_template` ✎ | Create a task from a task template. |
 | `asana_get_task_by_custom_id` | Fetch a task by its human-readable custom ID (e.g. |
 | `asana_get_my_tasks` | List tasks in a user's My Tasks list, exactly as they see it in Asana: everything assigned to them, including tasks outside any project. |
-| `asana_search_projects_advanced` | Full-text project search with filters (owner, members, team, portfolio, completion), sorted by relevance or date. |
+| `asana_search_projects_advanced` | Search projects by text, dates, custom fields, owner, members, team, portfolio or completion. |
 
 </details>
 
@@ -361,13 +369,23 @@ What's coming next:
 
 | Tool | Description |
 |---|---|
-| `asana_search_projects` | Search for projects in a workspace by name using a regex pattern. |
+| `asana_search_projects` | Search projects by text or advanced filters on paid plans (up to 100 matches). |
 | `asana_get_project` | Get project details, including privacy_setting and due_on. |
 | `asana_get_project_task_counts` | Get task counts for a project broken down by completion status. |
 | `asana_get_project_sections` | List all sections in a project. |
 | `asana_create_project` ✎ | Create a new project in a workspace. |
 | `asana_update_project` ✎ | Update fields on an existing project. |
 | `asana_delete_project` ✎ | Permanently delete a project and all its tasks. |
+
+</details>
+
+<details>
+<summary><strong>Date Rollups</strong> — 2 tools</summary>
+
+| Tool | Description |
+|---|---|
+| `asana_rollup_task` ✎ | Start a job that updates parent start and due dates throughout this task's subtask tree to cover descendant dates. |
+| `asana_rollup_project` ✎ | Start a project-wide job that changes parent start and due dates wherever subtasks fall outside their range. |
 
 </details>
 
@@ -415,10 +433,11 @@ What's coming next:
 </details>
 
 <details>
-<summary><strong>Custom Fields</strong> — 7 tools</summary>
+<summary><strong>Custom Fields & Types</strong> — 8 tools</summary>
 
 | Tool | Description |
 |---|---|
+| `asana_get_custom_types` | List custom types and their status options for a project or workspace. |
 | `asana_get_custom_fields_for_workspace` | List all custom field definitions in a workspace. |
 | `asana_get_custom_field` | Get full details for a custom field by GID. |
 | `asana_create_custom_field` ✎ | Create a new custom field in a workspace. |
@@ -471,12 +490,12 @@ What's coming next:
 |---|---|
 | `asana_get_time_periods` | List all time periods in a workspace (fiscal years, halves, and quarters). |
 | `asana_get_time_period` | Get full details for a single time period by GID. |
-| `asana_get_time_tracking_entries` | List all time tracking entries logged for a task. |
+| `asana_get_time_tracking_categories` | List time tracking categories in a workspace for use on time entries. |
+| `asana_get_time_tracking_entries` | List time entries on a task, optionally filtering by the dates worked. |
 | `asana_create_time_tracking_entry` ✎ | Log time spent on a task. |
-| `asana_get_time_tracking_entry` | Get a single time tracking entry by GID. |
-| `asana_update_time_tracking_entry` ✎ | Update the duration or date of an existing time tracking entry. |
+| `asana_get_time_tracking_entry` | Get a single time entry. |
+| `asana_update_time_tracking_entry` ✎ | Change the duration, date, attribution, description, category or billing status of a time entry. |
 | `asana_delete_time_tracking_entry` ✎ | Permanently delete a time tracking entry from a task. |
-| `asana_get_time_tracking_categories` | List time tracking categories in a workspace (e.g. |
 
 </details>
 
@@ -485,7 +504,7 @@ What's coming next:
 
 | Tool | Description |
 |---|---|
-| `asana_get_task_stories` | Get all stories (comments and system activity) for a task, ordered oldest first. |
+| `asana_get_task_stories` | List task comments and system activity, oldest first by default. |
 | `asana_create_task_story` ✎ | Add a comment to a task. |
 | `asana_update_story` ✎ | Edit a comment's text, pin or unpin it, or add/remove your emoji reaction. |
 | `asana_delete_story` ✎ | Permanently delete a comment you wrote. |

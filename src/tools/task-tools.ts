@@ -9,6 +9,29 @@ import {
 } from "./helpers.js";
 import type { ToolEntry } from "./types.js";
 
+const taskTypeFields = {
+  resource_subtype: z
+    .string()
+    .optional()
+    .describe(
+      "Task subtype, e.g. default_task, milestone, approval or custom. Supplying custom_type sets this to custom.",
+    ),
+  custom_type: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Custom task type GID or unique identifier. Find available types using asana_get_custom_types.",
+    ),
+  custom_type_status_option: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Status option GID or unique identifier for this type. On an existing custom task you can update the status alone.",
+    ),
+};
+
 export const taskTools: ToolEntry[] = [
   {
     readOnly: true,
@@ -29,7 +52,28 @@ export const taskTools: ToolEntry[] = [
       resource_subtype: z
         .string()
         .optional()
-        .describe("Filter by task subtype (e.g. milestone)"),
+        .describe("Filter by default_task, milestone, approval or custom."),
+      custom_type: z
+        .string()
+        .regex(/^[0-9]+$/)
+        .optional()
+        .describe(
+          "Custom task type GID from asana_get_custom_types. Supply with custom_type_status_option.",
+        ),
+      custom_type_status_option: z
+        .string()
+        .regex(/^[0-9]+$/)
+        .optional()
+        .describe(
+          "Status option GID belonging to custom_type. This filter implies resource_subtype=custom.",
+        ),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(100)
+        .optional()
+        .describe("Maximum matches. Search returns up to 100 tasks."),
       portfolios_any: z
         .string()
         .optional()
@@ -191,7 +235,7 @@ export const taskTools: ToolEntry[] = [
         .string()
         .optional()
         .describe(
-          "Sort by: due_date, created_at, completed_at, likes, modified_at",
+          "Sort by due_date, created_at, completed_at, likes, modified_at or relevance.",
         ),
       sort_ascending: z
         .boolean()
@@ -237,7 +281,7 @@ Example: { "12345.value": "high", "67890.contains": "urgent" }`,
         .string()
         .optional()
         .describe(
-          "Comma-separated fields to include. Recommended: `gid,name,completed,due_on,assignee.name,notes,memberships.project.name,memberships.section.name,custom_fields,parent.name,tags.name,followers.name,resource_subtype,created_at,modified_at`.",
+          "Comma-separated fields to include. Recommended: `gid,name,completed,due_on,assignee.name,notes,memberships.project.name,memberships.section.name,custom_fields,parent.name,tags.name,followers.name,resource_subtype,custom_type.name,custom_type_status_option.name,has_subtasks_date_mismatch,created_at,modified_at`.",
         ),
     },
     handler: async (client, { task_id, ...opts }) =>
@@ -282,12 +326,7 @@ Fix the problem</body>`,
         .array(z.string())
         .optional()
         .describe("Array of project IDs to add this task to"),
-      resource_subtype: z
-        .string()
-        .optional()
-        .describe(
-          "The type of the task. Can be one of 'default_task' or 'milestone'",
-        ),
+      ...taskTypeFields,
       custom_fields: z
         .record(z.string(), z.unknown())
         .optional()
@@ -373,12 +412,7 @@ Fix the problem</body>`,
         .boolean()
         .optional()
         .describe("Mark task as completed or not"),
-      resource_subtype: z
-        .string()
-        .optional()
-        .describe(
-          "The type of the task. Can be one of 'default_task' or 'milestone'",
-        ),
+      ...taskTypeFields,
       custom_fields: z
         .record(z.string(), z.unknown())
         .optional()
@@ -423,6 +457,7 @@ Fix the problem</body>`,
           "The GID of the parent task (numeric string, e.g. `'19234567890123'`).",
         ),
       name: z.string().describe("Name of the subtask"),
+      ...taskTypeFields,
       notes: z.string().optional().describe("Description of the subtask"),
       html_notes: z
         .string()

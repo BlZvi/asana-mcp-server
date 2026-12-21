@@ -162,7 +162,7 @@ async function readTaskResource(
   const [task, subtasks, comments] = await Promise.all([
     client.getTask(taskGid, {
       opt_fields:
-        "name,gid,notes,completed,completed_at,created_at,modified_at,assignee,assignee.name,due_on,due_at,start_on,projects,projects.name,projects.gid,tags,tags.name,tags.gid,parent,parent.name,parent.gid,custom_fields,custom_fields.name,custom_fields.gid,custom_fields.resource_subtype,custom_fields.display_value,custom_fields.enum_value,custom_fields.enum_value.name,resource_type",
+        "name,gid,notes,completed,completed_at,created_at,modified_at,assignee,assignee.name,due_on,due_at,start_on,projects,projects.name,projects.gid,tags,tags.name,tags.gid,parent,parent.name,parent.gid,custom_fields,custom_fields.name,custom_fields.gid,custom_fields.resource_subtype,custom_fields.display_value,custom_fields.enum_value,custom_fields.enum_value.name,resource_type,resource_subtype,custom_type.name,custom_type_status_option.name,has_subtasks_date_mismatch",
     }),
     client
       .getSubtasksForTask(taskGid, {
@@ -173,15 +173,10 @@ async function readTaskResource(
         logError(`Error fetching subtasks for task ${taskGid}`, subtaskError);
         return [];
       }),
-    client
-      .getStoriesForTask(taskGid, {
-        opt_fields: "gid,type,text,created_at,created_by,created_by.name",
-      })
-      .then(({ data }) => data.filter((s) => s.type === "comment").slice(0, 10))
-      .catch((storyError) => {
-        logError(`Error fetching stories for task ${taskGid}`, storyError);
-        return [];
-      }),
+    client.getRecentTaskComments(taskGid, 10).catch((storyError) => {
+      logError(`Error fetching stories for task ${taskGid}`, storyError);
+      return [];
+    }),
   ]);
 
   if (!task) {
@@ -198,6 +193,10 @@ async function readTaskResource(
             name: task.name ?? null,
             gid: task.gid ?? null,
             type: task.resource_type ?? null,
+            resource_subtype: task.resource_subtype ?? null,
+            custom_type: task.custom_type ?? null,
+            custom_type_status_option: task.custom_type_status_option ?? null,
+            has_subtasks_date_mismatch: task.has_subtasks_date_mismatch ?? null,
             completed: task.completed ?? false,
             completed_at: task.completed_at ?? null,
             created_at: task.created_at ?? null,
@@ -242,6 +241,8 @@ async function readTaskResource(
             })),
             comments: comments.map((c: any) => ({
               gid: c.gid ?? null,
+              comment_gid: c.comment_gid ?? null,
+              anchor_gid: c.anchor_gid ?? null,
               text: c.text ?? null,
               created_at: c.created_at ?? null,
               created_by: c.created_by

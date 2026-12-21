@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AsanaClientWrapper } from "../asana-client-wrapper.js";
+import { formatComments } from "./task-comments.js";
 import type { PromptEntry } from "./types.js";
 
 export const analyzeTaskPrompt: PromptEntry = {
@@ -18,22 +19,16 @@ export const analyzeTaskPrompt: PromptEntry = {
       ? (taskId.split("/").filter(Boolean).pop() ?? taskId)
       : taskId;
 
-    const [task, { data: subtasks }, { data: stories }] = await Promise.all([
+    const [task, { data: subtasks }, comments] = await Promise.all([
       client.getTask(gid, {
         opt_fields:
-          "name,notes,completed,assignee,assignee.name,due_on,projects,projects.name,tags,tags.name,num_subtasks,custom_fields,custom_fields.name,custom_fields.display_value",
+          "name,notes,completed,assignee,assignee.name,due_on,projects,projects.name,tags,tags.name,num_subtasks,custom_fields,custom_fields.name,custom_fields.display_value,custom_type_status_option.name",
       }),
       client.getSubtasksForTask(gid, {
         opt_fields: "name,completed,assignee,assignee.name",
       }),
-      client.getStoriesForTask(gid, {
-        opt_fields: "text,type,created_at,created_by,created_by.name",
-      }),
+      client.getRecentTaskComments(gid, 5),
     ]);
-
-    const comments = stories.filter(
-      (s: { type: string }) => s.type === "comment",
-    );
 
     const notesLength = task.notes?.trim().length ?? 0;
     const notesPreview = task.notes
@@ -51,21 +46,6 @@ export const analyzeTaskPrompt: PromptEntry = {
                 assignee?: { name?: string } | null;
               }) =>
                 `  - [${s.completed ? "x" : " "}] ${s.name}${s.assignee?.name ? ` (${s.assignee.name})` : ""}`,
-            )
-            .join("\n")
-        : "  None";
-
-    const commentSection =
-      comments.length > 0
-        ? comments
-            .slice(0, 5)
-            .map(
-              (s: {
-                created_by?: { name?: string } | null;
-                created_at: string;
-                text?: string;
-              }) =>
-                `  [${new Date(s.created_at).toLocaleDateString()}] ${s.created_by?.name ?? "Unknown"}: ${(s.text ?? "").slice(0, 150)}${(s.text?.length ?? 0) > 150 ? "..." : ""}`,
             )
             .join("\n")
         : "  None";
@@ -91,6 +71,7 @@ export const analyzeTaskPrompt: PromptEntry = {
 
 ## Task
 - **Name:** ${task.name}
+- **Status:** ${task.custom_type_status_option?.name ?? (task.completed ? "Completed" : "In Progress")}
 - **Assignee:** ${task.assignee?.name ?? "Unassigned"}
 - **Due:** ${task.due_on ?? "No due date"}
 - **Projects:** ${task.projects?.map((p: { name?: string }) => p.name ?? "").join(", ") || "None"}
@@ -106,8 +87,8 @@ ${customFieldSection}
 ## Subtasks (${subtasks.length})
 ${subtaskSection}
 
-## Comments (${comments.length})
-${commentSection}
+## Recent Comments (${comments.length})
+${formatComments(comments, gid, 150)}
 
 ---
 Score this task on how well a new assignee could understand and execute it without asking questions.

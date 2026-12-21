@@ -3,7 +3,7 @@
   "name": "asana",
   "displayName": "Asana",
   "version": "1.0.0",
-  "description": "Full Asana access for Claude Code: 121 MCP tools (tasks, projects, search, goals and metrics, portfolios, status updates, templates, history and flow analytics, velocity, code-to-task linking) plus agent skills for standups, note capture, sprint planning, project health, task deep-dives, code linking, weekly status and goal progress.",
+  "description": "Full Asana access for Claude Code: 124 MCP tools (tasks, projects, search, goals and metrics, portfolios, status updates, templates, history and flow analytics, velocity, code-to-task linking) plus agent skills for standups, note capture, sprint planning, project health, task deep-dives, code linking, weekly status and goal progress.",
   "author": {
     "name": "Zvi Blitsman",
     "url": "https://github.com/BLZvi"

@@ -43,6 +43,12 @@ export const portfolioTools: ToolEntry[] = [
           "Use 'me' for your own portfolios. Only a service account can select another owner's GID.",
         )
         .optional(),
+      custom_type: z
+        .string()
+        .optional()
+        .describe(
+          "Filter by a custom type GID. An empty string selects only portfolios without a custom type. Omit to include all types.",
+        ),
       limit: z.number().describe("Results per page (1-100).").optional(),
       offset: z
         .string()

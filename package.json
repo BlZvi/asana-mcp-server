@@ -4,7 +4,7 @@
     "access": "public"
   },
   "version": "1.0.0",
-  "description": "The fastest, most complete Asana MCP server: 121 tools, 35 slash commands, 8 agent skills, Claude Code plugin, zero-SDK fetch client",
+  "description": "The fastest, most complete Asana MCP server: 124 tools, 35 slash commands, 8 agent skills, Claude Code plugin, zero-SDK fetch client",
   "main": "build/index.js",
   "type": "module",
   "bin": {

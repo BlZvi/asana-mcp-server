@@ -150,6 +150,13 @@ async function probe({ label, env, expect }) {
   );
   check("no Authorization header in output", !/Bearer\s+\S/.test(combined));
 
+  for (const name of [
+    "get_job",
+    "get_custom_types",
+    "get_time_tracking_categories",
+  ]) {
+    check(`${name} is available`, names.includes(`asana_${name}`));
+  }
   if (expect.writeToolsHidden) {
     check(
       "write tools are hidden in read-only mode",
@@ -160,13 +167,15 @@ async function probe({ label, env, expect }) {
       "delete_custom_field",
       "create_project_status",
       "update_task",
+      "rollup_task",
+      "rollup_project",
     ]) {
       check(`${name} is hidden`, !names.includes(`asana_${name}`));
     }
   }
 
   if (failures.length > 0 && stderr) {
-    console.log("\n--- stderr ---\n" + stderr.slice(0, 1500));
+    console.log(`\n--- stderr ---\n${stderr.slice(0, 1500)}`);
   }
 }
 
@@ -178,7 +187,7 @@ const timer = setTimeout(() => {
 await probe({
   label: "default",
   env: {},
-  expect: { minTools: 110, minPrompts: 30 },
+  expect: { minTools: 124, minPrompts: 30 },
 });
 
 await probe({

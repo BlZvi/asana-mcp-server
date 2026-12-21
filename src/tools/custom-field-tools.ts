@@ -6,6 +6,55 @@ import type { ToolEntry } from "./types.js";
 export const customFieldTools: ToolEntry[] = [
   {
     readOnly: true,
+    name: "asana_get_custom_types",
+    description:
+      "List custom types and their status options for a project or workspace. Use the type and option GIDs to search or update tasks. Some Asana-created types cannot be assigned through the API.",
+    inputSchema: {
+      project: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Project GID. Omit workspace when using this filter."),
+      workspace: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "Workspace GID. Defaults to ASANA_DEFAULT_WORKSPACE_GID when project is omitted.",
+        ),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(100)
+        .optional()
+        .describe("Results per page (1-100)."),
+      offset: z.string().optional().describe("Cursor from next_page.offset."),
+      opt_fields: z
+        .string()
+        .optional()
+        .describe(
+          "Defaults to name,status_options.name,status_options.enabled.",
+        ),
+    },
+    handler: async (client, { project, workspace, opt_fields, ...opts }) => {
+      if (project && workspace)
+        throw new Error("Choose either a project or a workspace");
+      const scope = project
+        ? { project }
+        : { workspace: resolveWorkspace(workspace) };
+      return jsonResponse(
+        await client.getCustomTypes({
+          ...scope,
+          ...opts,
+          opt_fields:
+            opt_fields ?? "name,status_options.name,status_options.enabled",
+        }),
+      );
+    },
+  },
+  {
+    readOnly: true,
     name: "asana_get_custom_fields_for_workspace",
     description:
       "List all custom field definitions in a workspace. Returns gid, name, resource_subtype, and enum_options for each field. Use this to discover available custom fields and their GIDs before reading or writing custom field values on tasks.",

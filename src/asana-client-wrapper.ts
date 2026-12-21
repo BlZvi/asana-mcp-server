@@ -9,6 +9,7 @@ import {
   type WindowField,
 } from "./lib/windowed-search.js";
 import { statusOptions, withLegacyColor } from "./project-status.js";
+import { searchParams } from "./search.js";
 
 /** Asana resources are open-ended JSON; consumers pick the fields they asked for. */
 // Deliberate boundary type: tools forward Asana payloads verbatim and read
@@ -79,53 +80,26 @@ const DEFAULT_MAX_STORY_PAGES = 10;
 const USER_AGENT =
   "asana-mcp-server (+https://github.com/BLZvi/asana-mcp-server)";
 
-/** Search filters exposed with underscores (MCP-friendly) mapped to Asana's dotted names. */
-const SEARCH_KEY_MAP: Record<string, string> = Object.fromEntries(
-  [
-    "portfolios_any",
-    "assignee_any",
-    "assignee_not",
-    "projects_any",
-    "projects_not",
-    "projects_all",
-    "sections_any",
-    "sections_not",
-    "sections_all",
-    "tags_any",
-    "tags_not",
-    "tags_all",
-    "teams_any",
-    "followers_any",
-    "followers_not",
-    "created_by_any",
-    "created_by_not",
-    "assigned_by_any",
-    "assigned_by_not",
-    "liked_by_not",
-    "commented_on_by_not",
-    "due_on_before",
-    "due_on_after",
-    "due_at_before",
-    "due_at_after",
-    "start_on_before",
-    "start_on_after",
-    "created_on_before",
-    "created_on_after",
-    "created_at_before",
-    "created_at_after",
-    "completed_on_before",
-    "completed_on_after",
-    "completed_at_before",
-    "completed_at_after",
-    "modified_on_before",
-    "modified_on_after",
-    "modified_at_before",
-    "modified_at_after",
-  ].map((key) => {
-    const cut = key.lastIndexOf("_");
-    return [key, `${key.slice(0, cut)}.${key.slice(cut + 1)}`];
-  }),
-);
+function taskTypeOverrides(data: Payload, creating: boolean) {
+  const { custom_type, custom_type_status_option, resource_subtype } = data;
+  if (
+    (custom_type || custom_type_status_option) &&
+    resource_subtype &&
+    resource_subtype !== "custom"
+  ) {
+    throw new Error(
+      "Custom type and status fields require resource_subtype=custom",
+    );
+  }
+  if (
+    creating &&
+    !custom_type &&
+    (custom_type_status_option || resource_subtype === "custom")
+  ) {
+    throw new Error("Supply custom_type when creating a custom task");
+  }
+  return custom_type ? { resource_subtype: "custom" } : {};
+}
 
 /**
  * A failed Asana call.
@@ -162,7 +136,13 @@ export interface AsanaClientOptions {
 function appendQuery(url: URL, query: Query | undefined): void {
   if (!query) return;
   for (const [key, value] of Object.entries(query)) {
-    if (value === undefined || value === null || value === "") continue;
+    // An empty custom_type specifically selects portfolios without a type.
+    if (
+      value === undefined ||
+      value === null ||
+      (value === "" && key !== "custom_type")
+    )
+      continue;
     url.searchParams.set(
       key,
       Array.isArray(value) ? value.join(",") : String(value),
@@ -388,55 +368,73 @@ export class AsanaClientWrapper {
   // ---------------------------------------------------------------------------
 
   /**
-   * Projects whose name matches `namePattern` (case-insensitive regex).
-   * The full workspace listing is cached briefly; any write invalidates it.
+   * Use native search for indexed filters. Regex and plain-text fallback
+   * share the cached workspace listing, which writes invalidate.
    */
   async searchProjects(
     workspace: string,
-    namePattern: string,
-    archived = false,
-    opts: WrapperOpts = {},
+    namePattern?: string,
+    archived?: boolean,
+    opts: WrapperOpts & Query = {},
   ): Promise<AsanaObject[]> {
-    const pattern = new RegExp(namePattern, "i");
+    const { opt_fields, limit, sort_by, sort_ascending, ...filters } =
+      searchParams(opts);
+    const sorted = sort_by !== undefined || sort_ascending !== undefined;
+    let matches: (name: string) => boolean;
+    let cap = limit;
+    if (namePattern !== undefined) {
+      if (Object.keys(filters).length || sorted) {
+        throw new Error(
+          "Use name_pattern separately from advanced project filters and sorting",
+        );
+      }
+      const pattern = new RegExp(namePattern, "i");
+      matches = (name) => pattern.test(name);
+      archived ??= false;
+    } else {
+      if (archived !== undefined)
+        throw new Error("The archived filter requires name_pattern");
+      if (!Object.keys(filters).length)
+        throw new Error("Supply a project search filter or name_pattern");
+      try {
+        return (await this.searchProjectsAdvanced(workspace, opts)).data;
+      } catch (error) {
+        // Never broaden a query or conceal a permission failure.
+        if (
+          !(error instanceof AsanaApiError) ||
+          error.status !== 402 ||
+          sorted ||
+          Object.keys(filters).length !== 1 ||
+          typeof filters.text !== "string"
+        )
+          throw error;
+        const text = filters.text.toLowerCase();
+        matches = (name) => name.toLowerCase().includes(text);
+        cap ??= PAGE_LIMIT;
+      }
+    }
+    const fields =
+      opt_fields && !opt_fields.split(",").includes("name")
+        ? `name,${opt_fields}`
+        : opt_fields;
     const { data } = await this.cached(
-      cacheKey("searchProjects", [workspace, archived, opts.opt_fields]),
+      cacheKey("searchProjects", [workspace, archived, fields]),
       TTL.CURRENT,
       () =>
         this.listAll(
           `/workspaces/${workspace}/projects`,
-          { archived, opt_fields: opts.opt_fields },
+          { archived, opt_fields: fields },
           Number.POSITIVE_INFINITY,
         ),
     );
-    return data.filter((project) => pattern.test(project.name));
+    return data.filter((project) => matches(project.name)).slice(0, cap);
   }
 
   async searchTasks(
     workspace: string,
     searchOpts: Query = {},
   ): Promise<Paginated<SearchTask>> {
-    const { custom_fields, ...rest } = searchOpts;
-    const query: Query = {};
-    for (const [key, value] of Object.entries(rest)) {
-      query[SEARCH_KEY_MAP[key] ?? key] = value;
-    }
-
-    if (custom_fields) {
-      let fields = custom_fields;
-      if (typeof fields === "string") {
-        try {
-          fields = JSON.parse(fields);
-        } catch (err) {
-          throw new Error(
-            `custom_fields must be a JSON object: ${(err as Error).message}`,
-          );
-        }
-      }
-      for (const [key, value] of Object.entries(fields)) {
-        query[`custom_fields.${key}`] = value;
-      }
-    }
-
+    const query = searchParams(searchOpts);
     const page = await this.list(
       `/workspaces/${workspace}/tasks/search`,
       query,
@@ -490,6 +488,7 @@ export class AsanaClientWrapper {
     const payload: Payload = {
       ...rest,
       resource_subtype: data.resource_subtype || "default_task",
+      ...taskTypeOverrides(data, true),
       custom_fields: data.custom_fields || {},
     };
 
@@ -513,7 +512,10 @@ export class AsanaClientWrapper {
     const { followers, ...fields } = data;
     const hasChanges = Object.keys(fields).length > 0;
     if (hasChanges) {
-      const updated = await this.send("PUT", `/tasks/${taskId}`, fields);
+      const updated = await this.send("PUT", `/tasks/${taskId}`, {
+        ...fields,
+        ...taskTypeOverrides(fields, false),
+      });
       if (!followers?.length) return updated;
     } else if (!followers?.length) {
       throw new Error("Provide a task change or followers to add");
@@ -550,7 +552,12 @@ export class AsanaClientWrapper {
     data: Payload,
     opts: WrapperOpts = {},
   ): Promise<AsanaObject> {
-    return this.send("POST", `/tasks/${parentTaskId}/subtasks`, data, opts);
+    return this.send(
+      "POST",
+      `/tasks/${parentTaskId}/subtasks`,
+      { ...data, ...taskTypeOverrides(data, true) },
+      opts,
+    );
   }
 
   setParentForTask(
@@ -639,13 +646,28 @@ export class AsanaClientWrapper {
 
   getStoriesForTask(
     taskId: string,
-    opts: WrapperOpts = {},
+    opts: WrapperOpts & {
+      resource_subtype?: "comment_added";
+      sort_ascending?: boolean;
+      created_after?: string;
+    } = {},
   ): Promise<Paginated> {
     return this.cached(
       cacheKey("getStoriesForTask", [taskId, opts]),
       TTL.HISTORICAL,
       () => this.list(`/tasks/${taskId}/stories`, opts),
     );
+  }
+
+  async getRecentTaskComments(taskId: string, limit: number) {
+    const { data } = await this.getStoriesForTask(taskId, {
+      resource_subtype: "comment_added",
+      sort_ascending: false,
+      limit,
+      opt_fields:
+        "gid,text,comment_gid,anchor_gid,created_at,created_by,created_by.name",
+    });
+    return data;
   }
 
   /**
@@ -683,11 +705,13 @@ export class AsanaClientWrapper {
     text: string | null = null,
     opts: WrapperOpts = {},
     html_text: string | null = null,
+    parentComment?: string,
   ): Promise<AsanaObject> {
     let data: Payload;
     if (text) data = { text };
     else if (html_text) data = { html_text };
     else throw new Error("Either text or html_text must be provided");
+    if (parentComment) data.parent_comment = parentComment;
     return this.send("POST", `/tasks/${taskId}/stories`, data, opts);
   }
 
@@ -980,7 +1004,10 @@ export class AsanaClientWrapper {
 
   getTimeTrackingEntriesForTask(
     taskGid: string,
-    opts: WrapperOpts = {},
+    opts: WrapperOpts & {
+      entered_on_start_date?: string;
+      entered_on_end_date?: string;
+    } = {},
   ): Promise<Paginated> {
     return this.list(`/tasks/${taskGid}/time_tracking_entries`, opts);
   }
@@ -1159,6 +1186,17 @@ export class AsanaClientWrapper {
 
   duplicateProject(projectGid: string, data: Payload): Promise<AsanaObject> {
     return this.send("POST", `/projects/${projectGid}/duplicate`, data);
+  }
+
+  rollupTask(taskGid: string, opts: WrapperOpts = {}): Promise<AsanaObject> {
+    return this.send("POST", `/tasks/${taskGid}/rollup`, undefined, opts);
+  }
+
+  rollupProject(
+    projectGid: string,
+    opts: WrapperOpts = {},
+  ): Promise<AsanaObject> {
+    return this.send("POST", `/projects/${projectGid}/rollup`, undefined, opts);
   }
 
   getJob(jobGid: string, opts: WrapperOpts = {}): Promise<AsanaObject> {
@@ -1367,12 +1405,21 @@ export class AsanaClientWrapper {
     workspaceGid: string,
     query: Query,
   ): Promise<Paginated> {
-    return this.list(`/workspaces/${workspaceGid}/projects/search`, query);
+    return this.list(
+      `/workspaces/${workspaceGid}/projects/search`,
+      searchParams(query),
+    );
   }
 
   // ---------------------------------------------------------------------------
   // Custom fields
   // ---------------------------------------------------------------------------
+
+  getCustomTypes(
+    opts: WrapperOpts & { project?: string; workspace?: string },
+  ): Promise<Paginated> {
+    return this.list("/custom_types", opts);
+  }
 
   getCustomFieldsForWorkspace(
     workspaceGid: string,

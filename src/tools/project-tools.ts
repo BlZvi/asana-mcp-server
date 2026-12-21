@@ -10,41 +10,178 @@ const projectPrivacy = z
     "Use private for invite-only projects or public_to_workspace for workspace visibility. private_to_team is deprecated.",
   );
 
+export const projectSearchFields = {
+  workspace: z
+    .string()
+    .optional()
+    .describe(
+      "The GID of the workspace to search in (numeric string, e.g. `'1234567890123'`). Get it from asana_list_workspaces. Can be omitted if ASANA_DEFAULT_WORKSPACE_GID is set.",
+    ),
+  text: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe(
+      "Search the project name using Asana's search index. Recent edits can take time to appear.",
+    ),
+  completed: z.boolean().optional().describe("Filter on project completion."),
+  teams_any: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Comma-separated team GIDs."),
+  owner_any: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Comma-separated owner GIDs, emails or 'me'."),
+  members_any: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Comma-separated members to include."),
+  members_not: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Comma-separated members to exclude."),
+  portfolios_any: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Comma-separated portfolio GIDs."),
+  custom_fields: z
+    .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
+    .optional()
+    .describe(
+      "Custom field search filters keyed by GID.operator, e.g. 123.value or 456.is_set.",
+    ),
+  due_on: z.iso
+    .date()
+    .optional()
+    .describe("Project due date on this day (YYYY-MM-DD)."),
+  due_on_before: z.iso
+    .date()
+    .optional()
+    .describe("Project due date before this day (YYYY-MM-DD)."),
+  due_on_after: z.iso
+    .date()
+    .optional()
+    .describe("Project due date after this day (YYYY-MM-DD)."),
+  start_on: z.iso
+    .date()
+    .optional()
+    .describe("Project start date on this day (YYYY-MM-DD)."),
+  start_on_before: z.iso
+    .date()
+    .optional()
+    .describe("Project start date before this day (YYYY-MM-DD)."),
+  start_on_after: z.iso
+    .date()
+    .optional()
+    .describe("Project start date after this day (YYYY-MM-DD)."),
+  created_on: z.iso
+    .date()
+    .optional()
+    .describe("Project creation date on this day (YYYY-MM-DD)."),
+  created_on_before: z.iso
+    .date()
+    .optional()
+    .describe("Project creation date before this day (YYYY-MM-DD)."),
+  created_on_after: z.iso
+    .date()
+    .optional()
+    .describe("Project creation date after this day (YYYY-MM-DD)."),
+  completed_on: z.iso
+    .date()
+    .optional()
+    .describe("Project completion date on this day (YYYY-MM-DD)."),
+  completed_on_before: z.iso
+    .date()
+    .optional()
+    .describe("Project completion date before this day (YYYY-MM-DD)."),
+  completed_on_after: z.iso
+    .date()
+    .optional()
+    .describe("Project completion date after this day (YYYY-MM-DD)."),
+  created_at_before: z.iso
+    .datetime({ offset: true })
+    .optional()
+    .describe("Project created before this ISO timestamp."),
+  created_at_after: z.iso
+    .datetime({ offset: true })
+    .optional()
+    .describe("Project created after this ISO timestamp."),
+  completed_at_before: z.iso
+    .datetime({ offset: true })
+    .optional()
+    .describe("Project completed before this ISO timestamp."),
+  completed_at_after: z.iso
+    .datetime({ offset: true })
+    .optional()
+    .describe("Project completed after this ISO timestamp."),
+  due_at_before: z.iso
+    .datetime({ offset: true })
+    .optional()
+    .describe("Project due before this ISO timestamp."),
+  due_at_after: z.iso
+    .datetime({ offset: true })
+    .optional()
+    .describe("Project due after this ISO timestamp."),
+  sort_by: z
+    .enum([
+      "due_date",
+      "created_at",
+      "completed_at",
+      "modified_at",
+      "relevance",
+    ])
+    .optional()
+    .describe("Sort by relevance or a project date. Defaults to modified_at."),
+  sort_ascending: z
+    .boolean()
+    .optional()
+    .describe("True sorts ascending. Defaults to false."),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe(
+      "Maximum matches. Native search has no offset cursor. Sort by created_at and adjust the date range for more.",
+    ),
+  opt_fields: z
+    .string()
+    .optional()
+    .describe(
+      "Comma-separated extra fields to include. Useful values: `color,archived,team.name,created_at,modified_at,due_on`. Default fields: gid, name, resource_type.",
+    ),
+};
+
 export const projectTools: ToolEntry[] = [
   {
     name: "asana_search_projects",
     description:
-      "Search for projects in a workspace by name using a regex pattern. Fetches all projects (auto-paginated) and filters client-side. Use `name_pattern: '.'` to list all projects. Returns array of objects with gid, name, resource_type by default.",
+      "Search projects by text or advanced filters on paid plans (up to 100 matches). Plain text falls back to local matching on a 402. For exhaustive regex searches or archived projects use name_pattern separately. Returns a project array.",
     readOnly: true,
     inputSchema: {
-      workspace: z
+      ...projectSearchFields,
+      name_pattern: z
         .string()
         .optional()
         .describe(
-          "The GID of the workspace to search in (numeric string, e.g. `'1234567890123'`). Get it from asana_list_workspaces. Can be omitted if ASANA_DEFAULT_WORKSPACE_GID is set.",
-        ),
-      name_pattern: z
-        .string()
-        .describe(
-          "Case-insensitive JavaScript regex to match project names. Use `'.'` to list all projects, or specific terms like `'Q4'` or `'sprint-d+'`.",
+          "Case-insensitive JavaScript regex matched locally across pages. Use '.' to list all active projects.",
         ),
       archived: z
         .boolean()
         .optional()
         .describe(
-          "Set to true to search only archived projects. Defaults to false (active projects only).",
-        ),
-      opt_fields: z
-        .string()
-        .optional()
-        .describe(
-          "Comma-separated extra fields to include. Useful values: `color,archived,team.name,created_at,modified_at,due_on`. Default fields: gid, name, resource_type.",
+          "For name_pattern only. Defaults to active projects. Set true for archived projects.",
         ),
     },
-    handler: async (
-      client,
-      { workspace, name_pattern, archived = false, ...opts },
-    ) =>
+    handler: async (client, { workspace, name_pattern, archived, ...opts }) =>
       jsonResponse(
         await client.searchProjects(
           resolveWorkspace(workspace),

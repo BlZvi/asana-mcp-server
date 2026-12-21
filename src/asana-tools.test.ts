@@ -381,3 +381,431 @@ test("regex project search follows each offset before filtering by name", async 
   ]);
   assert.equal(requests[1].query.offset, "second");
 });
+
+test("project text and filters use one native search and preserve false", async (t) => {
+  const data = [{ gid: "42", name: "Platform" }];
+  const { call, requests } = await setup(t, () => ({ data }));
+  const result = await call("search_projects", {
+    workspace: "1",
+    text: "Platform",
+    teams_any: "2,3",
+    owner_any: "me",
+    members_not: "7",
+    completed: false,
+    due_on_after: "2026-12-01",
+    custom_fields: { "55.is_set": false },
+    sort_by: "relevance",
+    limit: 10,
+  });
+  assert.deepEqual(requests, [
+    {
+      method: "GET",
+      url: "/workspaces/1/projects/search",
+      query: {
+        text: "Platform",
+        "teams.any": "2,3",
+        "owner.any": "me",
+        "members.not": "7",
+        completed: "false",
+        "due_on.after": "2026-12-01",
+        "custom_fields.55.is_set": "false",
+        sort_by: "relevance",
+        limit: "10",
+      },
+    },
+  ]);
+  assert.deepEqual(JSON.parse(result.content[0].text), data);
+});
+
+test("the advanced project tool keeps its page envelope and accepts date and member filters", async (t) => {
+  const page = { data: [{ gid: "13" }], next_page: null };
+  const { call, requests } = await setup(t, () => page);
+  const result = await call("search_projects_advanced", {
+    workspace: "1",
+    members_not: "4",
+    created_at_after: "2026-12-03T10:00:00Z",
+  });
+  assert.deepEqual(JSON.parse(result.content[0].text), page);
+  assert.deepEqual(requests[0].query, {
+    "members.not": "4",
+    "created_at.after": "2026-12-03T10:00:00Z",
+  });
+});
+
+test("a 402 on plain text falls back to literal paginated matching with sparse fields", async (t) => {
+  const { call, requests } = await setup(t, ({ url, query }) => {
+    if (url.endsWith("/search"))
+      throw Object.assign(new Error("Plan"), { status: 402 });
+    if (!query.offset)
+      return {
+        data: [{ gid: "1", name: "A1" }],
+        next_page: { offset: "next" },
+      };
+    return {
+      data: [
+        { gid: "2", name: "A.1" },
+        { gid: "3", name: "A.2" },
+      ],
+    };
+  });
+  const result = await call("search_projects", {
+    workspace: "1",
+    text: "a.",
+    opt_fields: "color",
+    limit: 1,
+  });
+  assert.deepEqual(
+    JSON.parse(result.content[0].text).map((p: { gid: string }) => p.gid),
+    ["2"],
+  );
+  assert.equal(requests[2].url, "/workspaces/1/projects");
+  assert.ok(requests[2].query.opt_fields.split(",").includes("name"));
+});
+
+test("project search never silently drops filters or falls back on a permissions error", async (t) => {
+  const { call, requests } = await setup(t, ({ query }) => {
+    throw Object.assign(new Error("No access"), {
+      status: query.completed === "false" ? 402 : 403,
+    });
+  });
+  for (const args of [
+    { limit: 1 },
+    { text: "Q4", name_pattern: ".*" },
+    { text: "Q4", completed: false },
+    { text: "Q4" },
+  ]) {
+    const response = await call("search_projects", { workspace: "1", ...args });
+    assert.equal(response.isError, true);
+  }
+  assert.deepEqual(
+    requests.map((r) => r.url),
+    ["/workspaces/1/projects/search", "/workspaces/1/projects/search"],
+  );
+});
+
+test("story filtering preserves paging and newest-first order", async (t) => {
+  const opts = {
+    resource_subtype: "comment_added",
+    created_after: "2026-10-01T09:30:00Z",
+    sort_ascending: false,
+    limit: 5,
+    offset: "cursor",
+    opt_fields: "comment_gid,anchor_gid,text",
+  };
+  const { call, requests } = await setup(t, () => ({ data: [] }));
+  await call("get_task_stories", { task_id: "3", ...opts });
+  assert.deepEqual(requests[0], {
+    method: "GET",
+    url: "/tasks/3/stories",
+    query: { ...opts, sort_ascending: "false", limit: "5" },
+  });
+});
+
+test("threaded comments put the parent envelope GID in the write body for plain and rich text", async (t) => {
+  const { call, requests } = await setup(t);
+  for (const content of [
+    { text: "Thanks" },
+    { html_text: "<body><strong>Thanks</strong></body>" },
+  ]) {
+    await call("create_task_story", {
+      task_id: "3",
+      parent_comment: "7",
+      opt_fields: "comment_gid",
+      ...content,
+    });
+    assert.deepEqual(requests.at(-1), {
+      method: "POST",
+      url: "/tasks/3/stories",
+      query: { opt_fields: "comment_gid" },
+      data: { parent_comment: "7", ...content },
+    });
+  }
+  await call("create_task_story", { task_id: "3", text: "Top level" });
+  assert.deepEqual(requests.at(-1)?.data, { text: "Top level" });
+});
+
+test("time entry ranges are inclusive and reject reversed dates", async (t) => {
+  const { call, requests } = await setup(t, () => ({ data: [] }));
+  const range = {
+    entered_on_start_date: "2026-10-01",
+    entered_on_end_date: "2026-10-12",
+  };
+  await call("get_time_tracking_entries", { task_gid: "1", ...range });
+  assert.deepEqual(requests[0].query, range);
+  const invalid = await call("get_time_tracking_entries", {
+    task_gid: "1",
+    ...range,
+    entered_on_start_date: "2026-11-01",
+  });
+  assert.equal(invalid.isError, true);
+  assert.equal(requests.length, 1);
+});
+
+test("time entries support attribution and replacing or clearing one category", async (t) => {
+  const { call, requests } = await setup(t);
+  const data = {
+    duration_minutes: 45,
+    assignee: "2",
+    categories: ["7"],
+    description: "Work",
+    billable_status: "billable",
+    attributable_to: "9",
+  };
+  await call("create_time_tracking_entry", { task_gid: "1", ...data });
+  await call("update_time_tracking_entry", {
+    time_tracking_entry_gid: "3",
+    assignee: "4",
+    categories: [],
+  });
+  assert.deepEqual(
+    requests.map((r) => r.data),
+    [data, { assignee: "4", categories: [] }],
+  );
+  for (const change of [
+    { categories: ["7", "8"] },
+    { duration_minutes: -1 },
+    { duration_minutes: 1.5 },
+  ]) {
+    const result = await call("create_time_tracking_entry", {
+      task_gid: "1",
+      duration_minutes: 3,
+      ...change,
+    });
+    assert.equal(result.isError, true);
+  }
+  assert.equal(requests.length, 2);
+});
+
+test("category listing forwards workspace, archived flag and cursor", async (t) => {
+  const { call, requests } = await setup(t, () => ({
+    data: [{ gid: "7", name: "Support" }],
+  }));
+  const opts = {
+    workspace: "1",
+    is_archived: false,
+    offset: "token",
+    opt_fields: "name",
+  };
+  await call("get_time_tracking_categories", opts);
+  assert.deepEqual(requests[0], {
+    method: "GET",
+    url: "/time_tracking_categories",
+    query: { ...opts, is_archived: "false" },
+  });
+});
+
+test("custom types can be discovered for one workspace or one project", async (t) => {
+  const { call, requests } = await setup(t, () => ({ data: [] }));
+  await call("get_custom_types", {
+    project: "1",
+    opt_fields: "name,status_options.name",
+  });
+  await call("get_custom_types", { workspace: "7", opt_fields: "name" });
+  const invalid = await call("get_custom_types", {
+    workspace: "7",
+    project: "1",
+  });
+  assert.equal(invalid.isError, true);
+  assert.deepEqual(
+    requests.map((r) => r.query),
+    [
+      { project: "1", opt_fields: "name,status_options.name" },
+      { workspace: "7", opt_fields: "name" },
+    ],
+  );
+});
+
+test("portfolio filters distinguish a custom type, no type and all types", async (t) => {
+  const { call, requests } = await setup(t, () => ({ data: [] }));
+  for (const custom_type of ["8", "", undefined]) {
+    await call("get_portfolios", { workspace: "7", custom_type });
+    assert.equal(requests.at(-1)?.query.custom_type, custom_type);
+  }
+});
+
+test("task prompts request recent comments and keep replies in context", async (t) => {
+  const { client, requests } = await setup(t, ({ url }) => {
+    if (url.endsWith("/stories"))
+      return {
+        data: [
+          {
+            text: "Shipping",
+            created_at: "2026-10-02T08:00:00Z",
+            comment_gid: "24",
+            anchor_gid: "22",
+          },
+          {
+            text: "Approved",
+            created_at: "2026-10-01T08:00:00Z",
+            comment_gid: "22",
+            anchor_gid: "1",
+          },
+        ],
+      };
+    if (url.endsWith("/subtasks")) return { data: [] };
+    return {
+      data: {
+        gid: "1",
+        name: "Launch",
+        custom_type_status_option: { name: "Ready for QA" },
+      },
+    };
+  });
+  for (const name of ["task-summary", "analyze-task"]) {
+    const result = await client.getPrompt({
+      name,
+      arguments: { task_id: "1" },
+    });
+    const text = textOf(result.messages[0].content);
+    assert.match(text, /Approved[\s\S]*[Rr]eply[\s\S]*Shipping/);
+    assert.match(text, /Ready for QA/);
+  }
+  const stories = requests.filter((r) => r.url.endsWith("/stories"));
+  assert.deepEqual(
+    stories.map((r) => r.query.limit),
+    ["100", "5"],
+  );
+  for (const { query } of stories) {
+    assert.equal(query.resource_subtype, "comment_added");
+    assert.equal(query.sort_ascending, "false");
+    assert.match(query.opt_fields, /anchor_gid/);
+  }
+});
+
+test("custom status search uses Asana's dynamic filter without altering other task filters", async (t) => {
+  const { call, requests } = await setup(t, () => ({ data: [] }));
+  await call("search_tasks", {
+    workspace: "1",
+    custom_type: "123",
+    custom_type_status_option: "456",
+    custom_fields: { "9.value": "abc" },
+    assignee_any: "me",
+    completed: false,
+    sort_by: "relevance",
+    limit: 4,
+  });
+  assert.deepEqual(requests[0].query, {
+    resource_subtype: "custom",
+    "custom_types.123.custom_type_status_option.gid": "456",
+    "custom_fields.9.value": "abc",
+    "assignee.any": "me",
+    completed: "false",
+    sort_by: "relevance",
+    limit: "4",
+  });
+  for (const args of [
+    { custom_type: "5" },
+    { custom_type_status_option: "4" },
+    {
+      custom_type: "1",
+      custom_type_status_option: "2",
+      resource_subtype: "milestone",
+    },
+    { limit: 101 },
+  ]) {
+    assert.equal(
+      (await call("search_tasks", { workspace: "1", ...args })).isError,
+      true,
+    );
+  }
+  assert.equal(requests.length, 1);
+});
+
+test("custom task writes set a type and allow changing only its status", async (t) => {
+  const { call, requests } = await setup(t);
+  await call("create_task", {
+    project_id: "7",
+    name: "Fix",
+    custom_type: "2",
+    custom_type_status_option: "5",
+  });
+  await call("update_task", { task_id: "1", custom_type_status_option: "6" });
+  assert.equal(requests[0].data?.resource_subtype, "custom");
+  assert.equal(requests[0].data?.custom_type, "2");
+  assert.equal(requests[0].data?.custom_type_status_option, "5");
+  assert.deepEqual(requests[1].data, { custom_type_status_option: "6" });
+});
+
+test("subtasks use custom types and incompatible task writes fail before the request", async (t) => {
+  const { call, requests } = await setup(t);
+  await call("create_subtask", {
+    parent_task_id: "3",
+    name: "Review",
+    custom_type: "7",
+  });
+  assert.deepEqual(requests[0].data, {
+    name: "Review",
+    custom_type: "7",
+    resource_subtype: "custom",
+  });
+  for (const args of [
+    { custom_type: "2", resource_subtype: "milestone" },
+    { custom_type_status_option: "4" },
+  ]) {
+    const result = await call("create_task", {
+      project_id: "7",
+      name: "Fix",
+      ...args,
+    });
+    assert.equal(result.isError, true);
+  }
+  assert.equal(requests.length, 1);
+});
+
+test("the task resource exposes thread IDs, custom status and date mismatches without writing", async (t) => {
+  const story = {
+    type: "comment",
+    gid: "4",
+    comment_gid: "7",
+    anchor_gid: "3",
+  };
+  const task = {
+    gid: "3",
+    has_subtasks_date_mismatch: true,
+    resource_subtype: "custom",
+    custom_type: { gid: "5" },
+    custom_type_status_option: { gid: "2" },
+  };
+  const { client, requests } = await setup(t, ({ url }) => ({
+    data: url.endsWith("/stories")
+      ? [story]
+      : url.endsWith("/subtasks")
+        ? []
+        : task,
+  }));
+  const result = JSON.parse(
+    textOf((await client.readResource({ uri: "asana://task/3" })).contents[0]),
+  );
+  assert.equal(result.has_subtasks_date_mismatch, true);
+  assert.equal(result.custom_type_status_option.gid, "2");
+  assert.equal(result.comments[0].comment_gid, "7");
+  assert.equal(result.comments[0].anchor_gid, "3");
+  assert.deepEqual(
+    requests.map((r) => r.method),
+    ["GET", "GET", "GET"],
+  );
+  assert.match(requests[0].query.opt_fields, /has_subtasks_date_mismatch/);
+  assert.match(requests[2].query.opt_fields, /comment_gid/);
+  assert.equal(requests[2].query.resource_subtype, "comment_added");
+  assert.equal(requests[2].query.sort_ascending, "false");
+});
+
+test("task and project rollups start jobs and job polling requests progress", async (t) => {
+  const job = {
+    gid: "9",
+    status: "in_progress",
+    dates_rollup_progress: { updated_tasks: 2, total_tasks: 4 },
+  };
+  const { call, requests } = await setup(t, () => ({ data: job }));
+  for (const scope of ["task", "project"]) {
+    const result = await call(`rollup_${scope}`, { [`${scope}_gid`]: "3" });
+    assert.equal(JSON.parse(result.content[0].text).gid, "9");
+    assert.equal(requests.at(-1)?.method, "POST");
+    assert.equal(requests.at(-1)?.url, `/${scope}s/3/rollup`);
+  }
+  const result = await call("get_job", { job_gid: "9" });
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].url, "/jobs/9");
+  assert.match(requests[2].query.opt_fields, /dates_rollup_progress/);
+  assert.deepEqual(JSON.parse(result.content[0].text), job);
+});

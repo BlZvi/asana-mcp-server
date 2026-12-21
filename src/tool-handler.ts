@@ -13,6 +13,7 @@ import { historyTools } from "./tools/history-tools.js";
 import { portfolioTools } from "./tools/portfolio-tools.js";
 import { projectStatusTools } from "./tools/project-status-tools.js";
 import { projectTools } from "./tools/project-tools.js";
+import { rollupTools } from "./tools/rollup-tools.js";
 import { sectionTools } from "./tools/section-tools.js";
 import { storyTools } from "./tools/story-tools.js";
 import { tagTools } from "./tools/tag-tools.js";
@@ -34,6 +35,7 @@ const allToolEntries: ToolEntry[] = [
   ...projectStatusTools,
   ...taskTools,
   ...taskRelationshipTools,
+  ...rollupTools,
   ...storyTools,
   ...tagTools,
   ...sectionTools,

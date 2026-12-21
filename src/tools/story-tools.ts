@@ -12,18 +12,38 @@ export const storyTools: ToolEntry[] = [
     readOnly: true,
     name: "asana_get_task_stories",
     description:
-      "Get all stories (comments and system activity) for a task, ordered oldest first. Returns an array of story objects — each has `type: 'comment'` (user-added comments) or `type: 'system'` (auto-generated activity like assignments and status changes). Filter for `type === 'comment'` to get only user comments.",
+      "List task comments and system activity, oldest first by default. Filter by comment_added for comments. Request comment_gid and anchor_gid to identify threads and reply to top-level comments.",
     inputSchema: {
       task_id: z
         .string()
         .describe(
           "The GID of the task to fetch stories for (numeric string, e.g. `'19234567890123'`).",
         ),
+      resource_subtype: z
+        .literal("comment_added")
+        .optional()
+        .describe("Return only comments."),
+      created_after: z.iso
+        .datetime({ offset: true })
+        .optional()
+        .describe("Only include stories after this ISO timestamp."),
+      sort_ascending: z
+        .boolean()
+        .optional()
+        .describe("False returns the newest stories first."),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(100)
+        .optional()
+        .describe("Results per page (1-100)."),
+      offset: z.string().optional().describe("Cursor from next_page.offset."),
       opt_fields: z
         .string()
         .optional()
         .describe(
-          "Comma-separated extra fields to include. Useful values: `gid,text,html_text,type,created_at,created_by.name`. Default fields: gid, resource_type.",
+          "Suggested fields include text,comment_gid,anchor_gid,created_at,created_by.name. A top-level comment has the task GID as its anchor_gid.",
         ),
     },
     handler: async (client, { task_id, ...opts }) =>
@@ -39,6 +59,13 @@ export const storyTools: ToolEntry[] = [
         .string()
         .describe(
           "The GID of the task to comment on (numeric string, e.g. `'19234567890123'`).",
+        ),
+      parent_comment: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "For a reply, pass the top-level story's comment_gid from asana_get_task_stories. Its story gid is a different ID. Omit for a new thread.",
         ),
       text: z
         .string()
@@ -60,7 +87,7 @@ export const storyTools: ToolEntry[] = [
         ),
     },
     handler: async (client, args) => {
-      const { task_id, text, html_text, ...opts } = args;
+      const { task_id, text, html_text, parent_comment, ...opts } = args;
 
       let warning: string | null = null;
       let effectiveText = text;
@@ -87,6 +114,7 @@ export const storyTools: ToolEntry[] = [
           effectiveText,
           opts,
           effectiveHtmlText,
+          parent_comment,
         );
         const result = warning ? { warning, result: response } : response;
         return jsonResponse(result);
